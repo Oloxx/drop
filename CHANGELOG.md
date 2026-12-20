@@ -11,6 +11,18 @@ Las notas de cada release, con los binarios, están en
 
 ## [Sin publicar]
 
+## [0.15.1] — 2026-12-20
+
+Compatible con la v0.15.0 (protocolo 5 sin cambios). Release de endurecimiento de seguridad tras auditoría integral.
+
+### Seguridad
+- **Autorización explícita de cadenas fanout WebRTC y verificación directa de hashes:** [`server/index.js`](server/index.js) y [`cli/src/commands/serve.rs`](cli/src/commands/serve.rs) sustituyen los `guestId` secuenciales por identificadores aleatorios de 31 bits y bloquean cualquier `signal` invitado→invitado (`RELAY_FORBIDDEN`) salvo pares autorizados por el emisor (`relay-allow` / `relay-revoke`). En [`public/app.js`](public/app.js), el receptor solo acepta marcos de control del emisor (`peerId === 0`), exige autorización `upstream` antes de aceptar ofertas de un eslabón y valida cada archivo encadenado contra el SHA-256 autoritativo `verify` recibido directamente del emisor.
+- **Separación estricta de `cli-sealed` y validación SHA-256 fail-closed:** [`public/app.js`](public/app.js) procesa `cli-manifest`/`cli-start`/`cli-end`/`cli-done` exclusivamente tras descifrar `cli-sealed` (procedente de `from === 0`) y tanto la web como [`cli/src/transfer.rs`](cli/src/transfer.rs) rechazan sumas SHA-256 vacías o malformadas con comparación en tiempo constante.
+- **Validación de mensajes JSON y protección de tasa en servidores de señalización:** [`server/index.js`](server/index.js) rechaza cargas JSON no objeto y tipos inválidos antes de despachar mensajes; ambos servidores comprueban `JOIN_FAIL_MAX` antes de buscar la sala sin reiniciar el contador ante un `join` exitoso, y cierran sockets al quemar una sala por `bad-guest`.
+- **Actualización de dependencia `ws`:** [`package.json`](package.json) actualiza `ws` a `^8.23.0` (`8.23.4`, resuelve `GHSA-37g9-w4hg-h9qr`) manteniendo `npm audit --omit=dev` con 0 vulnerabilidades.
+- **Protección anti-rollback en `drop update` y ascendencia en `drop verify-web`:** [`cli/src/commands/update.rs`](cli/src/commands/update.rs) exige coincidencia exacta `drop-v<versión>-<sufijo>` vinculando la versión al `SHA256SUMS` firmado con Minisign; [`cli/src/verifyweb.rs`](cli/src/verifyweb.rs) verifica mediante la API `compare` de GitHub que el commit servido pertenece a `main` y avisa si va por detrás.
+- **Endurecimiento de UPnP/SSDP, rutas/symlinks en `drop recv`, `drop speed` por relay e instaladores web:** [`cli/src/upnp.rs`](cli/src/upnp.rs) restringe SSDP y `controlURL` a la IP LAN literal del router sin redirecciones HTTP y valida `serviceType` contra inyección CRLF; [`cli/src/transfer.rs`](cli/src/transfer.rs) y [`cli/src/commands/recv.rs`](cli/src/commands/recv.rs) bloquean prefijos `C:`, NTFS ADS, nombres reservados de Windows, `-o .` y escapes por enlaces simbólicos; [`cli/src/commands/recv.rs`](cli/src/commands/recv.rs), [`cli/src/discovery.rs`](cli/src/discovery.rs) y [`cli/src/commands/speed.rs`](cli/src/commands/speed.rs) exigen `from == 0`, acotan/filtran `offer.ips` y autentican `drop speed` por relay con `nonce` + prueba HMAC; [`public/install.sh`](public/install.sh), [`public/install.ps1`](public/install.ps1) y [`public/install.cmd`](public/install.cmd) validan semver estricto, fijan la clave pública Minisign, eliminan el fallback degradable a `/version` y refuerzan extracción y temporales.
+
 ## [0.15.0] — 2026-11-20
 
 Compatible con la v0.14.x (protocolo 5 sin cambios).
