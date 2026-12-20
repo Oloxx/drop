@@ -66,12 +66,12 @@ fi
 
 case "$TAG" in
     *..*|*/*|*\\*)
-        echo "Error: versión de release inválida ($TAG)." >&2
+        echo "Error: versión de release inválida." >&2
         exit 1
         ;;
 esac
 if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-    echo "Error: versión de release inválida ($TAG)." >&2
+    echo "Error: versión de release inválida." >&2
     exit 1
 fi
 

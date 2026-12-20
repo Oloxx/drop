@@ -249,6 +249,7 @@ test('instaladores web fijan PUBLIC_KEY de Minisign, sin fallback /version y rec
         encoding: 'utf8',
       });
       assert.notEqual(res.status, 0, `install.sh debe rechazar DROP_VERSION=${badVer}`);
+      assert.match(res.stderr, /versión de release inválida/);
       assert.equal((res.stdout + res.stderr).includes('PWNED'), false);
     }
   }
