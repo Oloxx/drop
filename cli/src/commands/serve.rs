@@ -511,9 +511,24 @@ struct PeerHandle {
     tx: ClientTx,
 }
 
+fn relay_pair_key(a: u32, b: u32) -> (u32, u32) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+fn random_guest_id(guests: &HashMap<u32, PeerHandle>) -> Option<u32> {
+    for _ in 0..64 {
+        let id = OsRng.next_u32() & 0x7fff_ffff;
+        if id > 0 && !guests.contains_key(&id) {
+            return Some(id);
+        }
+    }
+    None
+}
+
 struct Room {
     host: PeerHandle,
     guests: HashMap<u32, PeerHandle>,
+    relay_links: HashSet<(u32, u32)>,
     last_activity: Instant,
     bad_guests: u32,
     relay: Option<RelayBucket>,
@@ -541,7 +556,6 @@ impl Metrics {
 
 struct InnerState {
     rooms: HashMap<String, Room>,
-    next_guest_id: u32,
     join_fails: HashMap<String, RateEntry>,
     rooms_per_ip: HashMap<String, RateEntry>,
     relay_total: Option<RelayBucket>,
@@ -569,7 +583,6 @@ impl ServerState {
             next_conn_id: AtomicU64::new(1),
             inner: Mutex::new(InnerState {
                 rooms: HashMap::new(),
-                next_guest_id: 1,
                 join_fails: HashMap::new(),
                 rooms_per_ip: HashMap::new(),
                 relay_total,
@@ -1456,6 +1469,7 @@ fn handle_control_msg(
                         tx: tx.clone(),
                     },
                     guests: HashMap::new(),
+                    relay_links: HashSet::new(),
                     last_activity: now,
                     bad_guests: 0,
                     relay: room_relay,
@@ -1486,6 +1500,14 @@ fn handle_control_msg(
             if !matches!(role, WsRole::None) {
                 return false;
             }
+            let mut guard = state.inner.lock().expect("state poisoned");
+            if rate_exceeded(&guard.join_fails, client_ip, JOIN_FAIL_MAX, JOIN_FAIL_WINDOW) {
+                guard.metrics.reject("RATE_LIMITED");
+                send_json(tx, &json!({ "t": "error", "reason": "RATE_LIMITED" }));
+                close_socket(tx);
+                return true;
+            }
+
             let raw_token = msg.get("token").and_then(|v| v.as_str()).unwrap_or("");
             let token: String = raw_token
                 .chars()
@@ -1493,14 +1515,7 @@ fn handle_control_msg(
                 .take(64)
                 .collect();
 
-            let mut guard = state.inner.lock().expect("state poisoned");
             if !guard.rooms.contains_key(&token) {
-                if rate_exceeded(&guard.join_fails, client_ip, JOIN_FAIL_MAX, JOIN_FAIL_WINDOW) {
-                    guard.metrics.reject("RATE_LIMITED");
-                    send_json(tx, &json!({ "t": "error", "reason": "RATE_LIMITED" }));
-                    close_socket(tx);
-                    return true;
-                }
                 note_rate(&mut guard.join_fails, client_ip, JOIN_FAIL_WINDOW);
                 guard.metrics.reject("NOT_FOUND");
                 send_json(tx, &json!({ "t": "error", "reason": "NOT_FOUND" }));
@@ -1514,12 +1529,19 @@ fn handle_control_msg(
                 return false;
             }
 
-            guard.join_fails.remove(client_ip);
-            let mut guest_id = guard.next_guest_id;
-            if guest_id == 0 {
-                guest_id = 1;
-            }
-            guard.next_guest_id = guest_id.wrapping_add(1).max(1);
+            let guest_id = {
+                let Some(room) = guard.rooms.get(&token) else {
+                    return false;
+                };
+                match random_guest_id(&room.guests) {
+                    Some(id) => id,
+                    None => {
+                        guard.metrics.reject("ROOM_FULL");
+                        send_json(tx, &json!({ "t": "error", "reason": "ROOM_FULL" }));
+                        return false;
+                    }
+                }
+            };
 
             let Some(room) = guard.rooms.get_mut(&token) else {
                 return false;
@@ -1563,11 +1585,46 @@ fn handle_control_msg(
             );
             false
         }
+        "relay-allow" | "relay-revoke" => {
+            let WsRole::Host { token } = role else {
+                return false;
+            };
+            let parse_id = |field: &str| {
+                msg.get(field)
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&id| id > 0)
+            };
+            let (Some(from_id), Some(to_id)) = (parse_id("from"), parse_id("to")) else {
+                return false;
+            };
+            if from_id == to_id {
+                return false;
+            }
+            let mut guard = state.inner.lock().expect("state poisoned");
+            let Some(room) = guard.rooms.get_mut(token) else {
+                return false;
+            };
+            let key = relay_pair_key(from_id, to_id);
+            if msg_type == "relay-allow" {
+                if room.guests.contains_key(&from_id) && room.guests.contains_key(&to_id) {
+                    room.relay_links.insert(key);
+                }
+            } else {
+                room.relay_links.remove(&key);
+            }
+            false
+        }
         "bad-guest" => {
             let WsRole::Host { token } = role else {
                 return false;
             };
-            let Some(guest_id) = msg.get("guestId").and_then(|v| v.as_u64()).map(|n| n as u32) else {
+            let Some(guest_id) = msg
+                .get("guestId")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&id| id > 0)
+            else {
                 return false;
             };
             let mut guard = state.inner.lock().expect("state poisoned");
@@ -1586,7 +1643,7 @@ fn handle_control_msg(
             }
             if burn {
                 guard.metrics.reject("BURNED");
-                close_room_in_state(&mut guard, token, "BURNED", false);
+                close_room_in_state(&mut guard, token, "BURNED", true);
             }
             false
         }
@@ -1596,17 +1653,35 @@ fn handle_control_msg(
                 WsRole::Guest { token, guest_id } => (token.as_str(), *guest_id, false),
                 WsRole::None => return false,
             };
-            let to = msg.get("to").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let to_opt = match msg.get("to") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(id) if id > 0 => Some(id),
+                    _ => return false,
+                },
+            };
             let data = msg.get("data").cloned().unwrap_or(Value::Null);
             let mut guard = state.inner.lock().expect("state poisoned");
-            let Some(room) = guard.rooms.get_mut(token) else {
-                return false;
-            };
-            room.last_activity = Instant::now();
-            let target_tx = if is_host || to > 0 {
-                room.guests.get(&to).map(|g| g.tx.clone())
-            } else {
-                Some(room.host.tx.clone())
+            let inner = &mut *guard;
+            let target_tx = {
+                let Some(room) = inner.rooms.get_mut(token) else {
+                    return false;
+                };
+                room.last_activity = Instant::now();
+                if is_host {
+                    let Some(to) = to_opt else {
+                        return false;
+                    };
+                    room.guests.get(&to).map(|g| g.tx.clone())
+                } else if let Some(to) = to_opt {
+                    if !room.relay_links.contains(&relay_pair_key(sender_id, to)) {
+                        inner.metrics.reject("RELAY_FORBIDDEN");
+                        return false;
+                    }
+                    room.guests.get(&to).map(|g| g.tx.clone())
+                } else {
+                    Some(room.host.tx.clone())
+                }
             };
             if let Some(peer) = target_tx {
                 send_json(
@@ -1651,6 +1726,8 @@ fn cleanup_disconnect(state: &ServerState, conn_id: u64, role: &WsRole) {
                     .unwrap_or(false);
                 if same_guest {
                     room.guests.remove(guest_id);
+                    room.relay_links
+                        .retain(|(a, b)| a != guest_id && b != guest_id);
                     send_json(
                         &room.host.tx,
                         &json!({ "t": "guest-gone", "guestId": guest_id }),

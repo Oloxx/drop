@@ -170,7 +170,7 @@ test('la sala desaparece cuando el emisor se va', async () => {
   late.close();
 });
 
-test('dos receptores de la misma sala pueden senalizarse entre ellos', async () => {
+test('dos receptores de la misma sala solo pueden senalizarse si el host los autoriza', async () => {
   const host = await open();
   host.say({ t: 'host', v: 2 });
   const { token } = await host.next();
@@ -185,6 +185,14 @@ test('dos receptores de la misma sala pueden senalizarse entre ellos', async () 
   await b.next();
   const idB = (await host.next()).guestId;
 
+  // Sin autorizacion `relay-allow` del host, un invitado no puede senalizar a otro.
+  a.say({ t: 'signal', to: idB, data: { sdp: { type: 'offer', sdp: 'sin-permiso' } } });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(b.queue.length, 0, 'un invitado no autorizado no debe alcanzar a otro');
+
+  // El host autoriza el par para formar un eslabon de cadena.
+  host.say({ t: 'relay-allow', from: idA, to: idB });
+
   // El eslabon de la cadena: A ofrece a B, y B contesta.
   a.say({ t: 'signal', to: idB, data: { sdp: { type: 'offer', sdp: 'cadena' } } });
   const toB = await b.next();
@@ -196,11 +204,41 @@ test('dos receptores de la misma sala pueden senalizarse entre ellos', async () 
   assert.equal(toA.from, idB);
   assert.equal(toA.data.sdp.type, 'answer');
 
+  // Al revocar la autorizacion, vuelve a bloquearse.
+  host.say({ t: 'relay-revoke', from: idA, to: idB });
+  a.say({ t: 'signal', to: idB, data: { sdp: { type: 'offer', sdp: 'revocado' } } });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(b.queue.length, 0, 'tras relay-revoke no debe reenviarse');
+
   // Sin `to` se sigue hablando con el emisor, como siempre.
   a.say({ t: 'signal', data: { ice: { candidate: 'z' } } });
   assert.equal((await host.next()).from, idA);
 
   host.close(); a.close(); b.close();
+});
+
+test('frames JSON no-objeto o con tipos hostiles no tumban el servidor', async () => {
+  const rogue = await open();
+  for (const raw of [
+    'null',
+    '123',
+    '"texto"',
+    '[1,2,3]',
+    '{"t":"join","token":{"toString":null,"valueOf":null}}',
+    '{"t":"join","token":"0000","name":{"toString":null,"valueOf":null}}',
+    '{"t":"bad-guest","guestId":{"toString":null}}',
+    '{"t":"signal","to":{"toString":null},"data":null}',
+  ]) {
+    rogue.send(raw);
+  }
+  await new Promise((r) => setTimeout(r, 100));
+  rogue.close();
+
+  // El proceso sigue sano y atiende salas con normalidad.
+  const host = await open();
+  host.say({ t: 'host', v: 2 });
+  assert.equal((await host.next()).t, 'hosted');
+  host.close();
 });
 
 test('un receptor no alcanza a otro de una sala distinta', async () => {
@@ -252,10 +290,12 @@ test('un origen de la lista blanca conecta con normalidad', async () => {
 // acepta: lo cubre el resto de la suite, que conecta sin mandarla.
 
 // ULTIMO A PROPOSITO: deja el cupo de esta IP agotado durante un minuto, asi que
-// cualquier test posterior que espere un NOT_FOUND recibiria RATE_LIMITED. Un
-// `join` acertado pone el contador a cero, por eso los tests de arriba siguen
-// pasando aunque se relance la suite dentro de la misma ventana.
-test('el servidor corta la fuerza bruta de identificadores de sala', async () => {
+// cualquier test posterior en este mismo proceso recibiria RATE_LIMITED.
+test('el servidor corta la fuerza bruta de identificadores de sala y no se reinicia con un join valido', async () => {
+  const host = await open();
+  host.say({ t: 'host', v: 2 });
+  const { token } = await host.next();
+
   const attacker = await open();
   let limited = false;
 
@@ -270,12 +310,12 @@ test('el servidor corta la fuerza bruta de identificadores de sala', async () =>
 
   assert.ok(limited, 'el servidor deberia haber cortado los intentos');
 
-  // Y un `join` valido lo desbloquea, para no castigar a quien solo se equivoco.
-  const host = await open();
-  host.say({ t: 'host', v: 2 });
-  const { token } = await host.next();
+  // Una vez bloqueada la IP, ni siquiera un `join` contra una sala valida puede
+  // saltarse ni reiniciar el bloqueo durante la ventana de 60 s.
   const guest = await open();
   guest.say({ t: 'join', token });
-  assert.equal((await guest.next()).t, 'joined');
+  const blocked = await guest.next();
+  assert.equal(blocked.t, 'error');
+  assert.equal(blocked.reason, 'RATE_LIMITED');
   guest.close(); host.close(); attacker.close();
 });

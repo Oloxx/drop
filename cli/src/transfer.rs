@@ -15,6 +15,7 @@ use aes_gcm::KeyInit;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -111,6 +112,7 @@ pub struct ReservedPath {
     pub final_path: PathBuf,
     pub part_path: PathBuf,
     pub resume_from: Option<u64>,
+    pub(crate) output_root: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -218,9 +220,58 @@ pub fn total_of(files: &[FileEntry]) -> Option<u64> {
     Some(sum)
 }
 
-fn is_drive_segment(seg: &str) -> bool {
-    let b = seg.as_bytes();
-    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+fn is_bidi_or_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+fn is_reserved_windows_name(seg: &str) -> bool {
+    let trimmed = seg.trim_end_matches([' ', '.']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn is_safe_segment(seg: &str) -> bool {
+    if seg.is_empty()
+        || seg.trim().is_empty()
+        || seg == "."
+        || seg == ".."
+        || seg.contains(':')
+        || seg.contains('/')
+        || seg.contains('\\')
+        || seg.ends_with('.')
+        || seg.ends_with(' ')
+        || seg.chars().any(is_bidi_or_control)
+        || is_reserved_windows_name(seg)
+    {
+        return false;
+    }
+    let mut comps = Path::new(seg).components();
+    matches!((comps.next(), comps.next()), (Some(Component::Normal(_)), None))
 }
 
 fn lexically_clean(path: &Path) -> PathBuf {
@@ -238,11 +289,113 @@ fn lexically_clean(path: &Path) -> PathBuf {
             Component::Normal(s) => out.push(s),
         }
     }
+    if out.as_os_str().is_empty() && !path.as_os_str().is_empty() {
+        out.push(".");
+    }
     out
 }
 
+/// Comprueba que ningun componente intermedio o final entre `output_root` y `target`
+/// sea un enlace simbolico ni apunte fuera de `output_root` (incluidos junctions en Windows).
+fn ensure_no_symlinks_under(output_root: &Path, target: &Path) -> Result<(), TransferError> {
+    let unsafe_symlink = || {
+        TransferError::new(
+            "UNSAFE_NAME",
+            format!(
+                "Ruta destino insegura (atraviesa un enlace simbólico o sale del destino): {}",
+                target.display()
+            ),
+        )
+    };
+    let clean_root = lexically_clean(output_root);
+    let rel = target.strip_prefix(&clean_root).map_err(|_| unsafe_symlink())?;
+    let canon_root = std::fs::canonicalize(&clean_root).ok();
+
+    let mut cur = clean_root;
+    for comp in rel.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(unsafe_symlink());
+        };
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(unsafe_symlink());
+                }
+                if let Some(ref croot) = canon_root {
+                    let ccur = std::fs::canonicalize(&cur).map_err(|_| unsafe_symlink())?;
+                    if !ccur.starts_with(croot) {
+                        return Err(unsafe_symlink());
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err(TransferError::new(
+                    "IO",
+                    format!("No se pudo inspeccionar {}: {e}", cur.display()),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Crea los directorios padre de `target` dentro de `output_root` paso a paso sin seguir symlinks.
+fn create_dirs_safely(output_root: &Path, parent: &Path) -> Result<(), TransferError> {
+    let unsafe_err = || {
+        TransferError::new(
+            "UNSAFE_NAME",
+            format!(
+                "Carpeta destino insegura (enlace simbólico o escape de directorio): {}",
+                parent.display()
+            ),
+        )
+    };
+    let clean_root = lexically_clean(output_root);
+    std::fs::create_dir_all(&clean_root).map_err(|e| {
+        TransferError::new("IO", format!("No se pudo crear carpeta destino: {e}"))
+    })?;
+    let canon_root = std::fs::canonicalize(&clean_root).map_err(|e| {
+        TransferError::new("IO", format!("No se pudo resolver carpeta destino: {e}"))
+    })?;
+
+    let rel = parent.strip_prefix(&clean_root).map_err(|_| unsafe_err())?;
+    let mut cur = clean_root;
+    for comp in rel.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(unsafe_err());
+        };
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(unsafe_err());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&cur).map_err(|e| {
+                    TransferError::new("IO", format!("No se pudo crear carpeta destino: {e}"))
+                })?;
+            }
+            Err(e) => {
+                return Err(TransferError::new(
+                    "IO",
+                    format!("No se pudo inspeccionar carpeta destino: {e}"),
+                ));
+            }
+        }
+        let ccur = std::fs::canonicalize(&cur).map_err(|_| unsafe_err())?;
+        if !ccur.starts_with(&canon_root) {
+            return Err(unsafe_err());
+        }
+    }
+    Ok(())
+}
+
 /// Resuelve la ruta de destino garantizando que queda estrictamente dentro de `output_dir`.
-/// Rechaza path traversal, segmentos vacios, bytes NUL, o prefijos de unidad (`C:`).
+/// Rechaza path traversal, segmentos vacios, caracteres de control/BiDi, prefijos de unidad (`C:`),
+/// NTFS ADS (`:`) y nombres reservados de dispositivo en Windows.
 pub fn safe_output_path(
     output_dir: &Path,
     raw_name: &str,
@@ -260,7 +413,8 @@ pub fn safe_output_path(
         return Err(unsafe_err());
     }
 
-    let dest = if let Some(rp) = raw_path {
+    let mut rel = PathBuf::new();
+    if let Some(rp) = raw_path {
         if rp.is_empty() || rp.contains('\0') {
             return Err(unsafe_err());
         }
@@ -268,41 +422,39 @@ pub fn safe_output_path(
         if norm.starts_with('/') || norm.ends_with('/') {
             return Err(unsafe_err());
         }
-        let mut p = root.clone();
         for seg in norm.split('/') {
-            if seg.is_empty()
-                || seg == "."
-                || seg == ".."
-                || seg.trim().is_empty()
-                || is_drive_segment(seg)
-            {
+            if !is_safe_segment(seg) {
                 return Err(unsafe_err());
             }
-            p.push(seg);
+            rel.push(seg);
         }
-        p
     } else {
         let norm = raw_name.replace('\\', "/");
         if norm.ends_with('/') {
             return Err(unsafe_err());
         }
         let base = norm.rsplit('/').next().unwrap_or("");
-        if base.is_empty()
-            || base.trim().is_empty()
-            || base == "."
-            || base == ".."
-            || is_drive_segment(base)
-        {
+        if !is_safe_segment(base) {
             return Err(unsafe_err());
         }
-        root.join(base)
-    };
+        rel.push(base);
+    }
 
-    let clean_dest = lexically_clean(&dest);
-    if !clean_dest.starts_with(&root) || clean_dest == root {
+    if rel.as_os_str().is_empty() {
         return Err(unsafe_err());
     }
-    Ok(clean_dest)
+
+    let dest = root.join(&rel);
+    let stripped = dest.strip_prefix(&root).map_err(|_| unsafe_err())?;
+    if stripped.as_os_str().is_empty()
+        || stripped != rel
+        || !stripped
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(unsafe_err());
+    }
+    Ok(dest)
 }
 
 pub fn same_file_key(path: &Path) -> String {
@@ -355,6 +507,8 @@ pub fn reserve_output_path(
     subpath: Option<&str>,
 ) -> Result<ReservedPath, TransferError> {
     let base = safe_output_path(output_dir, raw_name, subpath)?;
+    let clean_root = lexically_clean(output_dir);
+    ensure_no_symlinks_under(&clean_root, &base)?;
 
     for attempt in 1..=9999 {
         let cand = numbered_candidate(&base, attempt);
@@ -365,21 +519,41 @@ pub fn reserve_output_path(
 
         let part = part_path_for(&cand);
 
-        if !overwrite {
-            match std::fs::symlink_metadata(&cand) {
-                Ok(_) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(TransferError::new(
-                        "IO",
-                        format!("No se pudo inspeccionar {}: {e}", cand.display()),
-                    ));
+        match std::fs::symlink_metadata(&cand) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    if overwrite {
+                        return Err(TransferError::new(
+                            "UNSAFE_NAME",
+                            format!("El destino {} es un enlace simbólico.", cand.display()),
+                        ));
+                    }
+                    continue;
                 }
+                if !overwrite {
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(TransferError::new(
+                    "IO",
+                    format!("No se pudo inspeccionar {}: {e}", cand.display()),
+                ));
             }
         }
 
         let resume_from = match std::fs::symlink_metadata(&part) {
             Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    if overwrite {
+                        return Err(TransferError::new(
+                            "UNSAFE_NAME",
+                            format!("El archivo temporal {} es un enlace simbólico.", part.display()),
+                        ));
+                    }
+                    continue;
+                }
                 if !meta.is_file() {
                     continue;
                 }
@@ -407,6 +581,7 @@ pub fn reserve_output_path(
             final_path: cand,
             part_path: part,
             resume_from,
+            output_root: clean_root,
         });
     }
 
@@ -535,6 +710,7 @@ pub async fn verify_item_prefix(
 pub struct FileSink {
     pub part_path: PathBuf,
     pub final_path: PathBuf,
+    output_root: PathBuf,
     overwrite: bool,
     file: Option<File>,
     hasher: Sha256,
@@ -548,10 +724,10 @@ pub async fn open_file_sink(
     resume_from: Option<u64>,
 ) -> Result<FileSink, TransferError> {
     if let Some(parent) = reserved.part_path.parent() {
-        fs::create_dir_all(parent).await.map_err(|e| {
-            TransferError::new("IO", format!("No se pudo crear carpeta destino: {e}"))
-        })?;
+        create_dirs_safely(&reserved.output_root, parent)?;
     }
+    ensure_no_symlinks_under(&reserved.output_root, &reserved.part_path)?;
+    ensure_no_symlinks_under(&reserved.output_root, &reserved.final_path)?;
 
     let mut hasher = Sha256::new();
     let mut bytes_written = 0u64;
@@ -563,6 +739,7 @@ pub async fn open_file_sink(
             .open(&reserved.part_path)
             .await
             .map_err(|e| TransferError::new("IO", format!("No se pudo reabrir .part: {e}")))?;
+        ensure_no_symlinks_under(&reserved.output_root, &reserved.part_path)?;
 
         let mut remaining = offset;
         let mut buf = vec![0u8; 256 * 1024];
@@ -591,10 +768,26 @@ pub async fn open_file_sink(
         bytes_written = offset;
         f
     } else {
+        match std::fs::symlink_metadata(&reserved.part_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(TransferError::new(
+                        "UNSAFE_NAME",
+                        "El archivo temporal .part no es un archivo regular seguro.",
+                    ));
+                }
+                if overwrite || meta.len() == 0 {
+                    let _ = std::fs::remove_file(&reserved.part_path);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(TransferError::new("IO", format!("No se pudo inspeccionar .part: {e}")));
+            }
+        }
         OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&reserved.part_path)
             .await
             .map_err(|e| TransferError::new("IO", format!("No se pudo crear .part: {e}")))?
@@ -603,6 +796,7 @@ pub async fn open_file_sink(
     Ok(FileSink {
         part_path: reserved.part_path.clone(),
         final_path: reserved.final_path.clone(),
+        output_root: reserved.output_root.clone(),
         overwrite,
         file: Some(file),
         hasher,
@@ -633,13 +827,24 @@ impl FileSink {
         }
 
         let actual = hex::encode(self.hasher.finalize());
-        if !expected_sha256.is_empty() && actual != expected_sha256 {
+        let valid_expected = expected_sha256.len() == 64
+            && expected_sha256.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid_expected
+            || !bool::from(
+                actual
+                    .as_bytes()
+                    .ct_eq(expected_sha256.to_ascii_lowercase().as_bytes()),
+            )
+        {
             let _ = fs::remove_file(&self.part_path).await;
             return Err(TransferError::new(
                 "INTEGRITY_MISMATCH",
                 "El código o los datos fueron alterados: la comprobación SHA-256 falló.",
             ));
         }
+
+        ensure_no_symlinks_under(&self.output_root, &self.part_path)?;
+        ensure_no_symlinks_under(&self.output_root, &self.final_path)?;
 
         if let Err(first_err) = fs::rename(&self.part_path, &self.final_path).await {
             if self.overwrite {
@@ -1804,6 +2009,9 @@ pub async fn receive_from_relay(
                         );
                     }
                     Some("signal") => {
+                        if msg.get("from").and_then(|v| v.as_u64()) != Some(0) {
+                            continue;
+                        }
                         let Some(data) = msg.get("data") else {
                             continue;
                         };

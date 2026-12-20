@@ -138,13 +138,23 @@ async fn verify_web_passes_and_detects_mismatches() {
     .await;
 
     let gh_path = format!("/repos/Oloxx/drop/git/trees/{commit}?recursive=1");
+    let gh_cmp = format!("/repos/Oloxx/drop/compare/{commit}...main");
     let gh_ok = start_mock_http({
         let gh_path = gh_path.clone();
+        let gh_cmp = gh_cmp.clone();
         let commit = commit.clone();
         let index_sha = index_sha.clone();
         let app_sha = app_sha.clone();
         move |path| {
-            if path == gh_path {
+            if path == gh_cmp {
+                (
+                    200,
+                    "application/json",
+                    json!({ "status": "identical", "ahead_by": 0, "behind_by": 0 })
+                        .to_string()
+                        .into_bytes(),
+                )
+            } else if path == gh_path {
                 (
                     200,
                     "application/json",
@@ -177,11 +187,20 @@ async fn verify_web_passes_and_detects_mismatches() {
     .await
     .expect("verify ok");
     assert_eq!(report.commit, commit);
+    assert_eq!(report.commits_behind_main, 0);
     assert!(report.files.iter().all(|f| f.ok));
 
     let bad_sha = "0".repeat(40);
     let gh_bad = start_mock_http(move |path| {
-        if path == gh_path {
+        if path == gh_cmp {
+            (
+                200,
+                "application/json",
+                json!({ "status": "identical", "ahead_by": 0, "behind_by": 0 })
+                    .to_string()
+                    .into_bytes(),
+            )
+        } else if path == gh_path {
             (
                 200,
                 "application/json",
@@ -669,5 +688,217 @@ async fn auto_update_downloads_verifies_replaces_and_respects_cache_and_pkgmgr()
     assert_eq!(bad_outcome, AutoUpdateOutcome::Skipped);
     assert_eq!(std::fs::read(&bad_exe).unwrap(), b"keep-me");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn verify_web_rejects_unmerged_pr_and_reports_behind_main() {
+    let commit = format!("deadbe{}", "1".repeat(34));
+    let index_bytes = b"<!doctype html><title>drop</title>".to_vec();
+    let index_sha = git_blob_sha(&index_bytes);
+
+    let srv_commit = commit.clone();
+    let srv_url = start_mock_http(move |path| match path {
+        "/version" => (
+            200,
+            "application/json",
+            json!({ "version": "0.15.0", "commit": srv_commit })
+                .to_string()
+                .into_bytes(),
+        ),
+        "/index.html" => (200, "text/html", index_bytes.clone()),
+        _ => (404, "text/plain", b"not found".to_vec()),
+    })
+    .await;
+
+    let gh_cmp = format!("/repos/Oloxx/drop/compare/{commit}...main");
+    let gh_tree = format!("/repos/Oloxx/drop/git/trees/{commit}?recursive=1");
+
+    // 1. Commit de un PR sin fusionar (`diverged`) -> rechazado antes de consultar el arbol
+    let gh_pr = start_mock_http({
+        let gh_cmp = gh_cmp.clone();
+        let gh_tree = gh_tree.clone();
+        let commit = commit.clone();
+        let index_sha = index_sha.clone();
+        move |path| {
+            if path == gh_cmp {
+                (
+                    200,
+                    "application/json",
+                    json!({ "status": "diverged", "ahead_by": 2, "behind_by": 1 })
+                        .to_string()
+                        .into_bytes(),
+                )
+            } else if path == gh_tree {
+                (
+                    200,
+                    "application/json",
+                    json!({
+                        "sha": commit,
+                        "truncated": false,
+                        "tree": [{ "path": "public/index.html", "type": "blob", "sha": index_sha }]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                )
+            } else {
+                (404, "text/plain", b"{}".to_vec())
+            }
+        }
+    })
+    .await;
+
+    let err = verify_web(
+        &srv_url,
+        VerifyOptions {
+            repo: "Oloxx/drop",
+            github_api: Some(&gh_pr),
+            user_agent: "drop-test",
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.message.contains("no pertenece a la rama main"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Commit antiguo valido de `main` (`ahead` con behind_by == 0) -> pasa indicando retraso
+    let gh_old = start_mock_http(move |path| {
+        if path == gh_cmp {
+            (
+                200,
+                "application/json",
+                json!({ "status": "ahead", "ahead_by": 5, "behind_by": 0 })
+                    .to_string()
+                    .into_bytes(),
+            )
+        } else if path == gh_tree {
+            (
+                200,
+                "application/json",
+                json!({
+                    "sha": commit,
+                    "truncated": false,
+                    "tree": [{ "path": "public/index.html", "type": "blob", "sha": index_sha }]
+                })
+                .to_string()
+                .into_bytes(),
+            )
+        } else {
+            (404, "text/plain", b"{}".to_vec())
+        }
+    })
+    .await;
+
+    let report = verify_web(
+        &srv_url,
+        VerifyOptions {
+            repo: "Oloxx/drop",
+            github_api: Some(&gh_old),
+            user_agent: "drop-test",
+        },
+    )
+    .await
+    .expect("ancestor on main should verify");
+    assert_eq!(report.commits_behind_main, 5);
+    assert!(report.files.iter().all(|f| f.ok));
+}
+
+#[tokio::test]
+async fn auto_update_rejects_version_rollback_via_signed_old_asset() {
+    use drop::commands::update::{
+        AutoUpdateConfig, AutoUpdateOutcome, is_valid_semver, run_auto_update_once,
+        select_release_asset, target_asset_suffixes,
+    };
+
+    assert!(is_valid_semver("0.15.0"));
+    assert!(is_valid_semver("1.2.3-rc.1"));
+    assert!(!is_valid_semver("../0.15.0"));
+    assert!(!is_valid_semver("0.15"));
+    assert!(!is_valid_semver("0.15.0/evil"));
+    assert!(!is_valid_semver("0.15.0-.."));
+
+    let suffix = target_asset_suffixes()[0];
+    // Atacante anuncia tag_name=v0.99.0 pero sirve el binario y SHA256SUMS firmados de una v0.5.2 antigua
+    let old_asset_name = format!("drop-v0.5.2-{suffix}");
+    let old_bin = b"vulnerable-v0.5.2-binary".to_vec();
+    let sums = format!("{}  {old_asset_name}\n", sha256_hex(&old_bin));
+    let (pub_key, valid_sig) = minisign_fixture(sums.as_bytes());
+
+    let assets = vec![ReleaseAsset {
+        name: old_asset_name.clone(),
+        url: "http://127.0.0.1/bin".into(),
+        browser_download_url: "http://127.0.0.1/bin".into(),
+        size: Some(old_bin.len() as u64),
+    }];
+    assert!(
+        select_release_asset(&assets, "0.99.0", &target_asset_suffixes()).is_none(),
+        "select_release_asset must reject old version asset under newer tag_name"
+    );
+
+    let base_url_slot = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let base_h = std::sync::Arc::clone(&base_url_slot);
+    let gh_url = start_mock_http(move |path| {
+        let base = base_h.lock().unwrap().clone();
+        match path {
+            "/repos/Oloxx/drop/releases/latest" => (
+                200,
+                "application/json",
+                json!({
+                    "tag_name": "v0.99.0",
+                    "assets": [
+                        {
+                            "name": old_asset_name,
+                            "url": format!("{base}/dl/bin"),
+                            "browser_download_url": format!("{base}/dl/bin"),
+                            "size": old_bin.len(),
+                        },
+                        {
+                            "name": "SHA256SUMS",
+                            "url": format!("{base}/dl/sums"),
+                            "browser_download_url": format!("{base}/dl/sums"),
+                            "size": sums.len(),
+                        },
+                        {
+                            "name": "SHA256SUMS.minisig",
+                            "url": format!("{base}/dl/sig"),
+                            "browser_download_url": format!("{base}/dl/sig"),
+                            "size": valid_sig.len(),
+                        }
+                    ]
+                })
+                .to_string()
+                .into_bytes(),
+            ),
+            "/dl/bin" => (200, "application/octet-stream", old_bin.clone()),
+            "/dl/sums" => (200, "text/plain", sums.as_bytes().to_vec()),
+            "/dl/sig" => (200, "text/plain", valid_sig.as_bytes().to_vec()),
+            _ => (404, "text/plain", Vec::new()),
+        }
+    })
+    .await;
+    *base_url_slot.lock().unwrap() = gh_url.clone();
+
+    let dir = std::env::temp_dir().join(format!("drop-rollback-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake_exe = dir.join("drop-bin");
+    std::fs::write(&fake_exe, b"current-v0.15.0").unwrap();
+
+    let outcome = run_auto_update_once(AutoUpdateConfig {
+        exe_path: fake_exe.clone(),
+        state_path: dir.join("state.json"),
+        github_api: gh_url,
+        repo: "Oloxx/drop".into(),
+        current_version: "0.15.0".into(),
+        public_key: pub_key,
+        manager: None,
+        interval_secs: 0,
+    })
+    .await;
+
+    assert_eq!(outcome, AutoUpdateOutcome::Skipped);
+    assert_eq!(std::fs::read(&fake_exe).unwrap(), b"current-v0.15.0");
     let _ = std::fs::remove_dir_all(&dir);
 }

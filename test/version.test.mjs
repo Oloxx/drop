@@ -211,3 +211,45 @@ test('el binario de Windows enlaza el CRT estaticamente sin VCRUNTIME*.dll', () 
   const forbidden = dlls.filter((dll) => /^(vcruntime|msvcp|concrt|ucrtbase)/i.test(dll));
   assert.deepEqual(forbidden, [], `Importaciones dinamicas de MSVC CRT no deseadas: ${forbidden.join(', ')} (todas: ${dlls.join(', ')})`);
 });
+
+test('instaladores web fijan PUBLIC_KEY de Minisign, sin fallback /version y rechazan DROP_VERSION hostil (H-08)', () => {
+  const cliSrc = fs.readFileSync(CLI_RS, 'utf8');
+  const pubKey = cliSrc.match(/pub const PUBLIC_KEY:\s*&str\s*=\s*"([^"]+)"/)?.[1];
+  assert.ok(pubKey && pubKey.startsWith('RW'), 'No se encontro PUBLIC_KEY en cli.rs');
+
+  for (const rel of ['public/install.sh', 'public/install.ps1', 'public/install.cmd']) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.ok(content.includes(pubKey), `${rel} debe fijar PUBLIC_KEY`);
+    assert.match(content, /SHA256SUMS\.minisig/, `${rel} debe soportar verificacion Minisign`);
+    assert.equal(
+      content.includes('drop.oloxx.dev/version'),
+      false,
+      `${rel} no debe degradar usando /version sin firmar`,
+    );
+  }
+
+  if (process.platform === 'win32') {
+    const marker = 'PWNED_SHOULD_NOT_RUN';
+    for (const badVer of [`1.0.0&echo ${marker}`, '../../evil']) {
+      const res = spawnSync('cmd.exe', ['/c', path.join(ROOT, 'public', 'install.cmd')], {
+        env: { ...process.env, DROP_VERSION: badVer },
+        encoding: 'utf8',
+      });
+      assert.notEqual(res.status, 0, `install.cmd debe rechazar DROP_VERSION=${badVer}`);
+      assert.equal(
+        (res.stdout + res.stderr).includes(marker),
+        false,
+        `install.cmd no debe ejecutar metacaracteres de DROP_VERSION=${badVer}`,
+      );
+    }
+  } else {
+    for (const badVer of ['../evil', '1.0.0;echo PWNED', 'not-a-semver']) {
+      const res = spawnSync('sh', [path.join(ROOT, 'public', 'install.sh')], {
+        env: { ...process.env, DROP_VERSION: badVer },
+        encoding: 'utf8',
+      });
+      assert.notEqual(res.status, 0, `install.sh debe rechazar DROP_VERSION=${badVer}`);
+      assert.equal((res.stdout + res.stderr).includes('PWNED'), false);
+    }
+  }
+});

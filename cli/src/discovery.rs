@@ -17,6 +17,77 @@ use crate::shared::codes::split_for_key;
 
 pub const BROADCAST_PORT: u16 = 42424;
 pub const MULTICAST_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+pub const MAX_OFFER_CANDIDATE_IPS: usize = 12;
+
+/// Devuelve `true` si la URL del servidor de senalizacion apunta a loopback local.
+pub fn is_loopback_server_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let clean = host.trim_start_matches('[').trim_end_matches(']');
+    clean.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_allowed_offer_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_link_local()
+            {
+                return false;
+            }
+            if v4.is_loopback() && !allow_loopback {
+                return false;
+            }
+            true
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_allowed_offer_ip(IpAddr::V4(mapped), allow_loopback);
+            }
+            let seg0 = v6.segments()[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            if v6.is_unspecified() || v6.is_multicast() || is_link_local {
+                return false;
+            }
+            if v6.is_loopback() && !allow_loopback {
+                return false;
+            }
+            true
+        }
+    }
+}
+
+/// Filtra y acota la lista de IPs recibidas en un `cli-offer` / `cli-speed-offer` remoto
+/// para prevenir escaneo de puertos / SSRF TCP (rechaza link-local 169.254/16, multicast,
+/// loopback remoto y limita a `MAX_OFFER_CANDIDATE_IPS`).
+pub fn filter_offer_candidates(ips: &[String], allow_loopback: bool) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(ips.len().min(MAX_OFFER_CANDIDATE_IPS));
+    for raw in ips {
+        let Ok(ip) = raw.trim().parse::<IpAddr>() else {
+            continue;
+        };
+        if !is_allowed_offer_ip(ip, allow_loopback) {
+            continue;
+        }
+        if seen.insert(ip) {
+            out.push(ip.to_string());
+            if out.len() >= MAX_OFFER_CANDIDATE_IPS {
+                break;
+            }
+        }
+    }
+    out
+}
 
 /// Etiqueta de sala que viaja en broadcast UDP: primeros 16 hex de SHA-256(roomId).
 pub fn room_hash(code: &str) -> String {
@@ -594,10 +665,11 @@ pub async fn probe_candidate_ips(
         return None;
     }
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<(TcpStream, String)>>(candidate_ips.len());
-    let mut handles = Vec::with_capacity(candidate_ips.len());
+    let bounded = &candidate_ips[..candidate_ips.len().min(MAX_OFFER_CANDIDATE_IPS)];
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<(TcpStream, String)>>(bounded.len());
+    let mut handles = Vec::with_capacity(bounded.len());
 
-    for (i, ip) in candidate_ips.iter().enumerate() {
+    for (i, ip) in bounded.iter().enumerate() {
         let Ok(parsed_ip) = ip.parse::<IpAddr>() else {
             let _ = tx.try_send(None);
             continue;

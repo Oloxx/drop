@@ -16,7 +16,8 @@ use crate::cli::Options;
 use crate::commands::{ask_tty_confirm, log_out, print_sas_and_wait_prompt};
 use crate::crypto::{derive_key, proof_from_key, sas_from_key, unseal_frame};
 use crate::discovery::{
-    connect_host, get_candidate_ips, listen_for_lan, probe_candidate_ips, rank_candidates,
+    connect_host, filter_offer_candidates, get_candidate_ips, is_loopback_server_url,
+    listen_for_lan, probe_candidate_ips, rank_candidates,
 };
 use crate::shared::codes::{Lang, parse_code};
 use crate::shared::protocol::PROTOCOL_VERSION;
@@ -202,9 +203,10 @@ async fn attempt_receive(
     }
 
     // 3. Intentar TCP directo contra las IPs candidatas si no se fuerza Relay
-    if !force_relay && offer.port > 0 && !offer.ips.is_empty() {
+    let safe_ips = filter_offer_candidates(&offer.ips, is_loopback_server_url(&options.server));
+    if !force_relay && offer.port > 0 && !safe_ips.is_empty() {
         let local_ips = get_candidate_ips();
-        let ranked = rank_candidates(&offer.ips, &local_ips);
+        let ranked = rank_candidates(&safe_ips, &local_ips);
         if let Some((stream, ip)) = probe_candidate_ips(&ranked, offer.port, 3500).await {
             client.sender.close_and_wait().await;
             log_out(
@@ -342,6 +344,9 @@ async fn wait_for_offer(
                 return Err(TransferError::new("SIGNALING", translate_error(reason)));
             }
             Some("signal") => {
+                if msg.get("from").and_then(|v| v.as_u64()) != Some(0) {
+                    continue;
+                }
                 let Some(data) = msg.get("data") else {
                     continue;
                 };
@@ -428,6 +433,9 @@ async fn wait_for_relay_manifest(
                 return Err(TransferError::new("SIGNALING", translate_error(reason)));
             }
             Some("signal") => {
+                if msg.get("from").and_then(|v| v.as_u64()) != Some(0) {
+                    continue;
+                }
                 let Some(data) = msg.get("data") else {
                     continue;
                 };
@@ -509,7 +517,13 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
             eprintln!("\n  {RED}{e}{RESET}\n");
             return 1;
         }
-        dir
+        if dir.is_relative() {
+            env::current_dir()
+                .map(|cwd| cwd.join(&dir))
+                .unwrap_or(dir)
+        } else {
+            dir
+        }
     };
 
     log_out(

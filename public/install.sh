@@ -4,6 +4,7 @@
 set -eu
 
 REPO="Oloxx/drop"
+PUBLIC_KEY="RWQqNnfqvCrj+eavJ9njz2vCoHaC8YnLqjsvNBMndz3hBroQLpou7+Kp"
 
 need_cmd() {
     command -v "$1" >/dev/null 2>&1 || {
@@ -54,7 +55,7 @@ if [ -n "${DROP_VERSION:-}" ]; then
 else
     REDIRECT_URL="$(curl -fsSI -o /dev/null -w '%{redirect_url}' "https://github.com/$REPO/releases/latest" || true)"
     case "$REDIRECT_URL" in
-        */tag/*) TAG="${REDIRECT_URL##*/}" ;;
+        "https://github.com/$REPO/releases/tag/v"*) TAG="${REDIRECT_URL##*/}" ;;
     esac
 fi
 
@@ -63,7 +64,19 @@ if [ -z "$TAG" ]; then
     exit 1
 fi
 
-ASSET="drop-${TAG}-${OS}-${ARCH}.tar.gz"
+case "$TAG" in
+    *..*|*/*|*\\*)
+        echo "Error: versión de release inválida ($TAG)." >&2
+        exit 1
+        ;;
+esac
+if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+    echo "Error: versión de release inválida ($TAG)." >&2
+    exit 1
+fi
+
+BIN_NAME="drop-${TAG}-${OS}-${ARCH}"
+ASSET="${BIN_NAME}.tar.gz"
 BASE_URL="https://github.com/$REPO/releases/download/$TAG"
 
 TMP_DIR="$(mktemp -d)"
@@ -73,17 +86,31 @@ echo "  Descargando ${ASSET}..."
 curl -fsSL "$BASE_URL/$ASSET" -o "$TMP_DIR/$ASSET"
 curl -fsSL "$BASE_URL/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS"
 
+if command -v minisign >/dev/null 2>&1; then
+    curl -fsSL "$BASE_URL/SHA256SUMS.minisig" -o "$TMP_DIR/SHA256SUMS.minisig"
+    if ! minisign -V -m "$TMP_DIR/SHA256SUMS" -x "$TMP_DIR/SHA256SUMS.minisig" -P "$PUBLIC_KEY" >/dev/null 2>&1; then
+        echo "Error: la firma Minisign de SHA256SUMS NO es válida." >&2
+        exit 1
+    fi
+    echo "  ✔ Firma verificada (Minisign)."
+elif [ "${DROP_REQUIRE_SIG:-0}" = "1" ]; then
+    echo "Error: DROP_REQUIRE_SIG=1 exige 'minisign' instalado para verificar la firma Ed25519." >&2
+    exit 1
+else
+    echo "  Aviso: 'minisign' no está instalado; comprobando solo SHA-256 (instala minisign o usa DROP_REQUIRE_SIG=1 para verificar firma Ed25519)."
+fi
+
 EXPECTED="$(awk -v target="$ASSET" '
     {
         name = $2
         sub(/^\*/, "", name)
         sub(/^\.\//, "", name)
-        if (name == target) { print tolower($1); exit }
+        if (name == target && tolower($1) ~ /^[0-9a-f]{64}$/) { print tolower($1); exit }
     }
 ' "$TMP_DIR/SHA256SUMS")"
 
 if [ -z "$EXPECTED" ]; then
-    echo "Error: no se encontró el hash de $ASSET en SHA256SUMS." >&2
+    echo "Error: no se encontró un hash SHA-256 válido para $ASSET en SHA256SUMS." >&2
     exit 1
 fi
 
@@ -105,10 +132,28 @@ fi
 
 echo "  ✔ SHA-256 verificado ($(printf '%.12s' "$ACTUAL"))."
 
-tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR"
-BIN="$(find "$TMP_DIR" -maxdepth 2 -type f \( -name 'drop' -o -name 'drop-*' \) ! -name '*.tar.gz' | head -n 1)"
-if [ -z "$BIN" ]; then
-    echo "Error: no se encontró el binario dentro de $ASSET." >&2
+# Comprobar las entradas del archivo antes de extraer (evita tar-slip / rutas absolutas)
+ENTRIES="$(tar -tzf "$TMP_DIR/$ASSET")"
+if printf '%s\n' "$ENTRIES" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+    echo "Error: el archivo $ASSET contiene rutas inseguras." >&2
+    exit 1
+fi
+MEMBER="$(printf '%s\n' "$ENTRIES" | awk -v b="$BIN_NAME" '
+    {
+        clean = $0
+        sub(/^\.\//, "", clean)
+        if (clean == b || clean == "drop") { print $0; exit }
+    }
+')"
+if [ -z "$MEMBER" ]; then
+    echo "Error: no se encontró el binario esperado ($BIN_NAME) dentro de $ASSET." >&2
+    exit 1
+fi
+
+tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR" -- "$MEMBER"
+BIN="$TMP_DIR/${MEMBER#./}"
+if [ -L "$BIN" ] || [ ! -f "$BIN" ]; then
+    echo "Error: el binario extraído de $ASSET no es un archivo regular seguro." >&2
     exit 1
 fi
 

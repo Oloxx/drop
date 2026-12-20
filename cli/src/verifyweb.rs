@@ -10,6 +10,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 pub const DEFAULT_REPO: &str = "Oloxx/drop";
+pub const OFFICIAL_BRANCH: &str = "main";
+const MAX_WEB_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileCheckResult {
@@ -25,6 +27,8 @@ pub struct VerifyWebReport {
     pub server: String,
     pub version: Option<String>,
     pub commit: String,
+    /// Numero de commits que `main` va por delante del commit verificado (0 si es exactamente HEAD de `main`).
+    pub commits_behind_main: u64,
     pub files: Vec<FileCheckResult>,
 }
 
@@ -78,6 +82,15 @@ fn is_valid_commit_sha(commit: &str) -> bool {
 struct VersionPayload {
     version: Option<String>,
     commit: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GitCompareResponse {
+    status: String,
+    #[serde(default)]
+    ahead_by: u64,
+    #[serde(default)]
+    behind_by: u64,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +172,59 @@ pub async fn verify_web(
         ));
     };
 
+    // Verificar primero que el commit pertenece a la historia oficial de `main`
+    // y no a un Pull Request sin fusionar o a un fork (Cross-Fork Object Reference).
+    let compare_url = format!(
+        "{github_api}/repos/{}/compare/{commit}...{OFFICIAL_BRANCH}",
+        opts.repo
+    );
+    let compare_res = client
+        .get(&compare_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| {
+            VerifyWebError::new(format!("No se pudo consultar github.com ({e})"), None)
+        })?;
+    if compare_res.status().as_u16() == 404 {
+        return Err(VerifyWebError::new(
+            format!("El commit {} no está en github.com/{}.", &commit[..12], opts.repo),
+            Some(
+                "Puede ser un fork o código sin subir; imposible verificarlo contra el repositorio oficial."
+                    .to_string(),
+            ),
+        ));
+    }
+    if !compare_res.status().is_success() {
+        return Err(VerifyWebError::new(
+            format!(
+                "GitHub devolvió HTTP {} al comprobar la rama {OFFICIAL_BRANCH}.",
+                compare_res.status().as_u16()
+            ),
+            None,
+        ));
+    }
+    let compare_json: GitCompareResponse = compare_res.json().await.map_err(|e| {
+        VerifyWebError::new(format!("Respuesta de comparación de GitHub inválida ({e})"), None)
+    })?;
+    let commits_behind_main = match (compare_json.status.as_str(), compare_json.behind_by) {
+        ("identical", 0) if compare_json.ahead_by == 0 => 0,
+        ("ahead", 0) => compare_json.ahead_by,
+        _ => {
+            return Err(VerifyWebError::new(
+                format!(
+                    "El commit {} no pertenece a la rama {OFFICIAL_BRANCH} de github.com/{}.",
+                    &commit[..12],
+                    opts.repo
+                ),
+                Some(
+                    "Puede ser un Pull Request sin fusionar, un fork o un commit fuera de main; no es verificable como despliegue oficial."
+                        .to_string(),
+                ),
+            ));
+        }
+    };
+
     let tree_url = format!("{github_api}/repos/{}/git/trees/{commit}?recursive=1", opts.repo);
     let tree_res = client
         .get(&tree_url)
@@ -223,7 +289,7 @@ pub async fn verify_web(
             let _permit = sem.acquire_owned().await.ok();
             let url = format!("{base}/{rel}");
             match client.get(&url).send().await {
-                Ok(res) => {
+                Ok(mut res) => {
                     let status = res.status().as_u16();
                     if !res.status().is_success() {
                         return (
@@ -237,22 +303,39 @@ pub async fn verify_web(
                             },
                         );
                     }
-                    match res.bytes().await {
-                        Ok(bytes) => {
-                            let actual = git_blob_sha(&bytes);
-                            let ok = actual == expected;
-                            (
-                                idx,
-                                FileCheckResult {
-                                    path: rel,
-                                    ok,
-                                    status,
-                                    expected,
-                                    actual: Some(actual),
-                                },
-                            )
+                    let mut bytes = Vec::new();
+                    let mut read_ok = true;
+                    loop {
+                        match res.chunk().await {
+                            Ok(Some(chunk)) => {
+                                if bytes.len().saturating_add(chunk.len()) > MAX_WEB_FILE_BYTES {
+                                    read_ok = false;
+                                    break;
+                                }
+                                bytes.extend_from_slice(&chunk);
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
+                                read_ok = false;
+                                break;
+                            }
                         }
-                        Err(_) => (
+                    }
+                    if read_ok {
+                        let actual = git_blob_sha(&bytes);
+                        let ok = actual == expected;
+                        (
+                            idx,
+                            FileCheckResult {
+                                path: rel,
+                                ok,
+                                status,
+                                expected,
+                                actual: Some(actual),
+                            },
+                        )
+                    } else {
+                        (
                             idx,
                             FileCheckResult {
                                 path: rel,
@@ -261,7 +344,7 @@ pub async fn verify_web(
                                 expected,
                                 actual: None,
                             },
-                        ),
+                        )
                     }
                 }
                 Err(_) => (
@@ -289,6 +372,7 @@ pub async fn verify_web(
         server: base,
         version: ver.version,
         commit,
+        commits_behind_main,
         files,
     })
 }

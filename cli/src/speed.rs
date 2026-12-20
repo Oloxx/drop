@@ -340,12 +340,14 @@ impl SpeedChannel {
         let closed_rd = Arc::clone(&closed);
         let rx_rd = Arc::clone(&rx_tracker);
         let ws_ticks = ws_sender.clone();
+        let expected_from = if is_host { guest_id } else { Some(0) };
         let reader_task = tokio::spawn(async move {
             while let Some(ev) = ws_events.recv().await {
                 match ev {
                     WsEvent::Closed => break,
                     WsEvent::Json(msg) => {
                         if msg.get("t").and_then(|v| v.as_str()) == Some("signal")
+                            && msg.get("from").and_then(|v| v.as_u64()) == expected_from
                             && let Some(data) = msg.get("data")
                             && ctrl_tx.send(data.clone()).is_err()
                         {

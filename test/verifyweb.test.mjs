@@ -35,8 +35,16 @@ function publicTree() {
 }
 
 /** API de GitHub de mentira. `tamper(tree)` puede tocar el arbol antes de servirlo. */
-async function fakeGithub(t, { tamper = (x) => x, status = 200 } = {}) {
+async function fakeGithub(
+  t,
+  { tamper = (x) => x, status = 200, compareStatus = 'identical', aheadBy = 0, behindBy = 0 } = {},
+) {
   const server = http.createServer((req, res) => {
+    if (req.url === `/repos/Oloxx/drop/compare/${COMMIT}...main`) {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: compareStatus, ahead_by: aheadBy, behind_by: behindBy }));
+      return;
+    }
     if (req.url !== `/repos/Oloxx/drop/git/trees/${COMMIT}?recursive=1`) {
       res.writeHead(404).end();
       return;
@@ -107,4 +115,19 @@ test('verify-web: sin commit, o con un commit que no es del repositorio, no da n
   const res2 = await runVerifyWebCli(srv.http, await fakeGithub(t, { status: 404 }));
   assert.equal(res2.code, 1);
   assert.match(res2.out, /no está en github\.com/);
+});
+
+test('verify-web: rechaza commits de PR sin fusionar y avisa si el commit va por detrás de main (H-03)', async (t) => {
+  const srv = await startServer({ DROP_COMMIT: COMMIT });
+  t.after(() => srv.stop());
+
+  const apiPr = await fakeGithub(t, { compareStatus: 'diverged', aheadBy: 1, behindBy: 1 });
+  const prRes = await runVerifyWebCli(srv.http, apiPr);
+  assert.equal(prRes.code, 1);
+  assert.match(prRes.out, /no pertenece a la rama main/);
+
+  const apiOld = await fakeGithub(t, { compareStatus: 'ahead', aheadBy: 4, behindBy: 0 });
+  const oldRes = await runVerifyWebCli(srv.http, apiOld);
+  assert.equal(oldRes.code, 0, oldRes.out);
+  assert.match(oldRes.out, /4 commits por detrás de main/);
 });

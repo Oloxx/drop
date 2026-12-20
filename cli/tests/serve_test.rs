@@ -316,3 +316,129 @@ async fn test_serve_websocket_signaling_relay_and_security() {
 
     srv.shutdown().await;
 }
+
+#[tokio::test]
+async fn test_serve_security_p0_relay_allow_and_rate_limit_no_reset() {
+    let srv = start_server(Some("127.0.0.1"), 0)
+        .await
+        .expect("start_server");
+    let port = srv.addr.port();
+    let ws_url = format!("ws://127.0.0.1:{port}");
+
+    // 1. Frames JSON no-objeto y `to` con desbordamiento u32 no rompen ni redirigen al host
+    let (mut host, _) = connect_async(&ws_url).await.expect("host ws");
+    host.send(Message::Text(json!({ "t": "host", "v": 2 }).to_string().into()))
+        .await
+        .unwrap();
+    let token = next_json(&mut host).await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (mut g1, _) = connect_async(&ws_url).await.expect("g1");
+    g1.send(Message::Text("null".into())).await.unwrap();
+    g1.send(Message::Text("[1,2]".into())).await.unwrap();
+    g1.send(Message::Text(
+        json!({ "t": "join", "token": token }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let id1 = next_json(&mut g1).await["guestId"].as_u64().unwrap() as u32;
+    let _ = next_json(&mut host).await;
+
+    let (mut g2, _) = connect_async(&ws_url).await.expect("g2");
+    g2.send(Message::Text(
+        json!({ "t": "join", "token": token }).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let id2 = next_json(&mut g2).await["guestId"].as_u64().unwrap() as u32;
+    let _ = next_json(&mut host).await;
+
+    // 2. Sin `relay-allow`, g1 -> g2 es bloqueado (RELAY_FORBIDDEN)
+    g1.send(Message::Text(
+        json!({ "t": "signal", "to": id2, "data": { "evil": true } })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    // `to` = 2^32 (truncaba a 0) debe descartarse y no llegar al host
+    g1.send(Message::Text(
+        json!({ "t": "signal", "to": 4_294_967_296u64, "data": { "wrap": true } })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let (_, _, hz_body) = http_raw(
+        port,
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let hz: Value = serde_json::from_slice(&hz_body).unwrap();
+    assert_eq!(hz["rejected"]["RELAY_FORBIDDEN"], 1);
+
+    // 3. Con `relay-allow`, g1 <-> g2 funciona
+    host.send(Message::Text(
+        json!({ "t": "relay-allow", "from": id1, "to": id2 })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    g1.send(Message::Text(
+        json!({ "t": "signal", "to": id2, "data": { "ok": true } })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let fwd = next_json(&mut g2).await;
+    assert_eq!(fwd["from"], id1);
+    assert_eq!(fwd["data"]["ok"], true);
+
+    // 4. H-01: un `join` valido a una sala propia NO reinicia `join_fails`
+    let (mut brute, _) = connect_async(&ws_url).await.expect("brute");
+    for i in 0..19 {
+        brute
+            .send(Message::Text(
+                json!({ "t": "join", "token": format!("bad-{i}") })
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut brute).await["reason"], "NOT_FOUND");
+    }
+    let (mut reset_attempt, _) = connect_async(&ws_url).await.expect("reset");
+    reset_attempt
+        .send(Message::Text(
+            json!({ "t": "join", "token": token }).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut reset_attempt).await["t"], "joined");
+
+    // 20o fallo -> NOT_FOUND; 21o intento (incluso a sala valida) -> RATE_LIMITED
+    brute
+        .send(Message::Text(
+            json!({ "t": "join", "token": "bad-20" }).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut brute).await["reason"], "NOT_FOUND");
+
+    let (mut blocked, _) = connect_async(&ws_url).await.expect("blocked");
+    blocked
+        .send(Message::Text(
+            json!({ "t": "join", "token": token }).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut blocked).await["reason"], "RATE_LIMITED");
+
+    srv.shutdown().await;
+}

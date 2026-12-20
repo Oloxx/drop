@@ -22,9 +22,20 @@ const PORT = process.env.PORT || 3000;
 // limita los `join` fallidos por IP y quema las salas cuyo emisor denuncia
 // receptores que no saben el secreto.
 
-/** @type {Map<string, {host: import('ws').WebSocket, guests: Map<number, import('ws').WebSocket>, createdAt: number, lastActivity: number, badGuests: number, relay: {rate: number, tokens: number, at: number} | null}>} */
+/** @type {Map<string, {host: import('ws').WebSocket, guests: Map<number, import('ws').WebSocket>, relayLinks: Set<string>, createdAt: number, lastActivity: number, badGuests: number, relay: {rate: number, tokens: number, at: number} | null}>} */
 const rooms = new Map();
-let nextGuestId = 1;
+
+function relayPairKey(a, b) {
+  return a < b ? `${a}:${b}` : `${b}:${a}`;
+}
+
+function newGuestId(room) {
+  for (let i = 0; i < 64; i++) {
+    const id = randomBytes(4).readUInt32BE(0) & 0x7fffffff;
+    if (id > 0 && !room.guests.has(id)) return id;
+  }
+  return null;
+}
 
 // Todo lo que sigue es ajustable por entorno porque los tests necesitan valores
 // ridiculos (una sala que caduca en segundo y medio) y un despliegue casero puede
@@ -670,6 +681,7 @@ wss.on('connection', (ws, req) => {
     } catch {
       return;
     }
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
 
     switch (msg.t) {
       case 'host': {
@@ -714,7 +726,7 @@ wss.on('connection', (ws, req) => {
         }
         const now = Date.now();
         rooms.set(token, {
-          host: ws, guests: new Map(), createdAt: now, lastActivity: now, badGuests: 0,
+          host: ws, guests: new Map(), relayLinks: new Set(), createdAt: now, lastActivity: now, badGuests: 0,
           relay: RELAY_LIMIT ? makeBucket(RELAY_LIMIT) : null,
         });
         metrics.roomsOpened++;
@@ -728,23 +740,24 @@ wss.on('connection', (ws, req) => {
 
       case 'join': {
         if (ws.role) return;
+        // El bloqueo por fuerza bruta se comprueba ANTES de mirar si la sala
+        // existe y nunca se limpia al acertar un `join`: de lo contrario una IP
+        // podria abrir su propia sala, entrar en ella y reiniciar su contador
+        // tras cada rafaga de intentos fallidos.
+        if (tooManyFailures(ws.clientIp)) {
+          reject('RATE_LIMITED');
+          send(ws, { t: 'error', reason: 'RATE_LIMITED' });
+          log('demasiados intentos fallidos desde', ws.clientIp || '(ip desconocida)');
+          ws.close();
+          return;
+        }
         // Solo llega hasta aqui el identificador publico de sala: las palabras del
         // codigo se quedan en el cliente. Si algun dia llegasen, este `slice` y el
         // filtro las dejarian igualmente en los logs, asi que no deben llegar.
-        const token = String(msg.token || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+        const rawToken = typeof msg.token === 'string' ? msg.token : '';
+        const token = rawToken.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
         const room = rooms.get(token);
-        // El limite se mira solo cuando la sala NO existe: lo que hay que frenar
-        // es adivinar identificadores, no entrar en salas que si estan. Un acierto
-        // ademas pone el contador a cero, para que a quien se equivoca al teclear
-        // una vez no le quede castigo pegado durante un minuto.
         if (!room) {
-          if (tooManyFailures(ws.clientIp)) {
-            reject('RATE_LIMITED');
-            send(ws, { t: 'error', reason: 'RATE_LIMITED' });
-            log('demasiados intentos fallidos desde', ws.clientIp || '(ip desconocida)');
-            ws.close();
-            return;
-          }
           noteFailure(ws.clientIp);
           reject('NOT_FOUND');
           send(ws, { t: 'error', reason: 'NOT_FOUND' });
@@ -761,21 +774,52 @@ wss.on('connection', (ws, req) => {
           log('sala llena', tag(token), '| receptores:', room.guests.size);
           return;
         }
-        joinFails.delete(ws.clientIp);
+        const guestId = newGuestId(room);
+        if (!guestId) {
+          reject('ROOM_FULL');
+          send(ws, { t: 'error', reason: 'ROOM_FULL' });
+          return;
+        }
         room.lastActivity = Date.now();
-        const guestId = nextGuestId++;
         room.guests.set(guestId, ws);
         ws.role = 'guest';
         ws.token = token;
         ws.guestId = guestId;
+        const guestName = typeof msg.name === 'string' ? msg.name.slice(0, 40) : '';
         send(ws, { t: 'joined', guestId, publicIp: ws.clientIp });
         send(room.host, {
           t: 'guest',
           guestId,
-          name: String(msg.name || '').slice(0, 40),
+          name: guestName,
           ip: ws.clientIp,
         });
         log('receptor', guestId, 'entra en', tag(token), '| receptores en la sala:', room.guests.size);
+        break;
+      }
+
+      // El emisor autoriza o revoca un par de receptores para enlazarse en cadena.
+      // Sin esta autorizacion explicita del host, un invitado no puede senalizar
+      // directamente a otro invitado de la sala.
+      case 'relay-allow':
+      case 'relay-revoke': {
+        if (ws.role !== 'host') return;
+        const room = rooms.get(ws.token);
+        if (!room) return;
+        const fromId = msg.from;
+        const toId = msg.to;
+        if (
+          typeof fromId !== 'number' || !Number.isSafeInteger(fromId) || fromId <= 0
+          || typeof toId !== 'number' || !Number.isSafeInteger(toId) || toId <= 0
+          || fromId === toId
+        ) return;
+        const key = relayPairKey(fromId, toId);
+        if (msg.t === 'relay-allow') {
+          if (room.guests.has(fromId) && room.guests.has(toId)) {
+            room.relayLinks.add(key);
+          }
+        } else {
+          room.relayLinks.delete(key);
+        }
         break;
       }
 
@@ -788,6 +832,7 @@ wss.on('connection', (ws, req) => {
         if (ws.role !== 'host') return;
         const room = rooms.get(ws.token);
         if (!room) return;
+        if (typeof msg.guestId !== 'number' || !Number.isSafeInteger(msg.guestId) || msg.guestId <= 0) return;
         const guest = room.guests.get(msg.guestId);
         if (guest) {
           reject('BAD_SECRET');
@@ -797,7 +842,7 @@ wss.on('connection', (ws, req) => {
         if (++room.badGuests >= BAD_GUEST_MAX) {
           log('sala quemada por intentos fallidos de secreto', tag(ws.token));
           reject('BURNED');
-          closeRoom(ws.token, 'BURNED');
+          closeRoom(ws.token, 'BURNED', { hangUp: true });
         }
         break;
       }
@@ -808,11 +853,16 @@ wss.on('connection', (ws, req) => {
         if (!room) return;
         room.lastActivity = Date.now();
         if (ws.role === 'host') {
+          if (typeof msg.to !== 'number' || !Number.isSafeInteger(msg.to) || msg.to <= 0) return;
           send(room.guests.get(msg.to), { t: 'signal', from: 0, data: msg.data });
-        } else if (msg.to) {
-          // Receptor -> receptor: los eslabones de la cadena de reenvio. Sigue
-          // siendo relay ciego; lo unico que comprobamos es que el destino este
-          // en la misma sala, para que un token no de acceso a otra.
+        } else if (msg.to !== undefined && msg.to !== null) {
+          // Receptor -> receptor: solo si el host ha autorizado explicitamente
+          // ese par como eslabon de la cadena de reenvio.
+          if (typeof msg.to !== 'number' || !Number.isSafeInteger(msg.to) || msg.to <= 0) return;
+          if (!room.relayLinks.has(relayPairKey(ws.guestId, msg.to))) {
+            reject('RELAY_FORBIDDEN');
+            return;
+          }
           send(room.guests.get(msg.to), { t: 'signal', from: ws.guestId, data: msg.data });
         } else {
           send(room.host, { t: 'signal', from: ws.guestId, data: msg.data });
@@ -833,6 +883,11 @@ wss.on('connection', (ws, req) => {
           'receptores | salas activas:', rooms.size);
     } else {
       room.guests.delete(ws.guestId);
+      const idStr = String(ws.guestId);
+      for (const pair of room.relayLinks) {
+        const [a, b] = pair.split(':');
+        if (a === idStr || b === idStr) room.relayLinks.delete(pair);
+      }
       send(room.host, { t: 'guest-gone', guestId: ws.guestId });
       log('receptor', ws.guestId, 'sale de', tag(ws.token), '| quedan:', room.guests.size);
     }

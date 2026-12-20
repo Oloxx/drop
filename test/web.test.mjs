@@ -716,3 +716,142 @@ test('web -> CLI: ignora cli-accept sin cli-proof valido', { skip: !CHROME && !R
   await sleep(300);
   assert.equal(binaryCount, 0);
 });
+
+test('web: cadena fanout legitima funciona y un invitado no autorizado no puede inyectar ni exfiltrar (C-01)', { skip: !CHROME && !REQUIRED && 'sin Chrome (CHROME_PATH)', timeout: 120_000 }, async (t) => {
+  assert.ok(CHROME, 'DROP_REQUIRE_CHROME=1 pero no hay Chrome: indicalo con CHROME_PATH');
+  const { chromium } = await import('playwright-core');
+  const srv = await startServer();
+  t.after(() => srv.stop());
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: CHROME_ARGS });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ acceptDownloads: true });
+  t.after(() => context.close());
+
+  const body = crypto.randomBytes(2 * 1024 * 1024);
+  const sender = await context.newPage();
+  await sender.goto(srv.http, { waitUntil: 'domcontentloaded' });
+  await sender.evaluate((b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], 'confidencial.bin'));
+    const input = document.getElementById('file-input');
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, body.toString('base64'));
+  await sender.click('#create-link');
+  await sender.waitForFunction(() => document.getElementById('link-out').value.includes('#'), null, { timeout: 15_000 });
+  const link = await sender.inputValue('#link-out');
+  const roomId = link.split('#')[1].slice(0, 4);
+
+  // Dos receptores legitimos entran y ven la oferta.
+  const r1 = await context.newPage();
+  const r2 = await context.newPage();
+  const dl1 = new Promise((resolve) => r1.on('download', resolve));
+  const dl2 = new Promise((resolve) => r2.on('download', resolve));
+  await Promise.all([
+    r1.goto(link, { waitUntil: 'domcontentloaded' }),
+    r2.goto(link, { waitUntil: 'domcontentloaded' }),
+  ]);
+  await Promise.all([
+    r1.waitForSelector('#accept:visible', { timeout: 20_000 }),
+    r2.waitForSelector('#accept:visible', { timeout: 20_000 }),
+  ]);
+
+  const r1Id = await r1.evaluate(() => window.__drop.rx.guestId);
+  assert.ok(r1Id > 0);
+
+  // Un atacante entra a la sala sabiendo solo los 4 digitos e intenta senalizar
+  // directamente al receptor r1 sin autorizacion del host.
+  const attacker = await openSocket(srv.ws);
+  t.after(() => attacker.close());
+  attacker.say({ t: 'join', token: roomId });
+  await attacker.until((m) => m.t === 'joined');
+  attacker.say({ t: 'signal', to: r1Id, data: { sdp: { type: 'offer', sdp: 'v=0\r\n' } } });
+  attacker.say({ t: 'signal', to: r1Id, data: { type: 'cli-manifest', manifest: [{ name: 'falso.exe', size: 1 }] } });
+  await sleep(300);
+
+  // El servidor rechaza el signal entre invitados no autorizados y r1 no abre ningun enlace extra.
+  const hz = await (await fetch(`${srv.http}/healthz`)).json();
+  assert.ok((hz.rejected.RELAY_FORBIDDEN || 0) >= 2, `esperado RELAY_FORBIDDEN >= 2, got ${JSON.stringify(hz.rejected)}`);
+  assert.equal(await r1.evaluate(() => window.__drop.rx.links.size), 1, 'r1 solo debe tener enlace con peer 0');
+  assert.equal(await r1.evaluate(() => window.__drop.rx.manifest[0].name), 'confidencial.bin');
+
+  // Ambos receptores legitimos aceptan a la vez -> cadena fanout legitima (relay-allow + upstream + verify).
+  // Usamos evaluate().click() para evitar el cambio secuencial de foco de pestana en Chromium bajo carga.
+  await Promise.all([
+    r1.evaluate(() => document.getElementById('accept').click()),
+    r2.evaluate(() => document.getElementById('accept').click()),
+  ]);
+  await Promise.all([
+    r1.waitForFunction(() => /received/.test(document.querySelector('.peer .state')?.textContent || ''), null, { timeout: 60_000 }),
+    r2.waitForFunction(() => /received/.test(document.querySelector('.peer .state')?.textContent || ''), null, { timeout: 60_000 }),
+  ]);
+
+  const [got1, got2] = await Promise.all([
+    dl1.then((d) => d.path()).then((p) => fs.readFileSync(p)),
+    dl2.then((d) => d.path()).then((p) => fs.readFileSync(p)),
+  ]);
+  assert.equal(sha256(got1), sha256(body));
+  assert.equal(sha256(got2), sha256(body));
+  // Comprobar que efectivamente se encadenaron (uno de los dos recibio via el otro peer).
+  const vias = await Promise.all([
+    r1.evaluate(() => window.__drop.rx.up?.peerId || 0),
+    r2.evaluate(() => window.__drop.rx.up?.peerId || 0),
+  ]);
+  assert.ok(vias.some((id) => id > 0), `se esperaba cadena fanout activa, vias=${JSON.stringify(vias)}`);
+});
+
+test('web: rechaza cli-manifest sin sellar y cli-end con sha256 vacio (C-02)', { skip: !CHROME && !REQUIRED && 'sin Chrome (CHROME_PATH)', timeout: 60_000 }, async (t) => {
+  assert.ok(CHROME, 'DROP_REQUIRE_CHROME=1 pero no hay Chrome: indicalo con CHROME_PATH');
+  const { chromium } = await import('playwright-core');
+  const { hostMockSender } = await import('./helpers.mjs');
+  const srv = await startServer();
+  t.after(() => srv.stop());
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: CHROME_ARGS });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ acceptDownloads: true });
+  t.after(() => context.close());
+
+  const content = crypto.randomBytes(16 * 1024);
+  let sentUnsealed = false;
+  const mock = await hostMockSender(srv, {
+    tcpPort: 0,
+    onRelay: ({ data, guestId, sendSealed, sendBin }) => {
+      if (data.type === 'cli-proof') {
+        // Primero enviamos un cli-manifest EN CLARO (sin cli-sealed): el navegador debe ignorarlo.
+        mock.ws.say({
+          t: 'signal',
+          to: guestId,
+          data: { type: 'cli-manifest', v: 5, manifest: [{ name: 'inyectado-en-claro.exe', size: 123 }] },
+        });
+        sentUnsealed = true;
+        // Tras una breve pausa enviamos el manifiesto legitimo sellado.
+        setTimeout(() => {
+          sendSealed({
+            type: 'cli-manifest',
+            v: 5,
+            manifest: [{ name: 'real.bin', size: content.length }],
+          });
+        }, 300);
+      } else if (data.type === 'cli-accept') {
+        sendSealed({ type: 'cli-start', index: 0, name: 'real.bin', size: content.length, offset: 0 });
+        sendBin(content);
+        // Enviamos cli-end con sha256 vacio: el navegador debe rechazarlo como fallo de integridad.
+        sendSealed({ type: 'cli-end', index: 0, sha256: '' });
+        sendSealed({ type: 'cli-done' });
+      }
+    },
+  });
+  t.after(() => mock.close());
+
+  const receiver = await context.newPage();
+  await receiver.goto(`${srv.http}/#${mock.code}`, { waitUntil: 'domcontentloaded' });
+  await receiver.waitForSelector('#accept:visible', { timeout: 20_000 });
+  assert.equal(sentUnsealed, true);
+  assert.equal(await receiver.evaluate(() => window.__drop.rx.manifest[0].name), 'real.bin', 'cli-manifest en claro debe ser ignorado');
+
+  await receiver.click('#accept');
+  await receiver.waitForSelector('#verify-alert:visible', { timeout: 20_000 });
+  assert.equal(await receiver.evaluate(() => window.__drop.rx.hasIntegrityError), true);
+  assert.equal(await receiver.evaluate(() => window.__drop.rx.finished), false);
+});

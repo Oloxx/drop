@@ -493,3 +493,40 @@ test('relay WS en server/index.js frena con backpressure y aplica techo defensiv
     }
   }
 });
+
+test('un join valido contra una sala propia no reinicia el contador JOIN_FAIL_MAX', async () => {
+  const srv = await startServer();
+  const sockets = [];
+  try {
+    const host = await open(srv.ws);
+    sockets.push(host);
+    host.say({ t: 'host', v: 2 });
+    const { token } = await host.next();
+
+    // 19 intentos fallidos seguidos desde la misma IP.
+    const probe = await open(srv.ws);
+    sockets.push(probe);
+    for (let i = 0; i < 19; i++) {
+      probe.say({ t: 'join', token: `no-existe-${i}` });
+      assert.equal((await probe.next()).reason, 'NOT_FOUND');
+    }
+
+    // Join valido a la sala propia: NO debe resetear los 19 fallos acumulados.
+    const selfJoin = await open(srv.ws);
+    sockets.push(selfJoin);
+    selfJoin.say({ t: 'join', token });
+    assert.equal((await selfJoin.next()).t, 'joined');
+
+    // Fallo numero 20 -> NOT_FOUND; intento 21 (incluso contra sala valida) -> RATE_LIMITED.
+    probe.say({ t: 'join', token: 'no-existe-20' });
+    assert.equal((await probe.next()).reason, 'NOT_FOUND');
+
+    const blocked = await open(srv.ws);
+    sockets.push(blocked);
+    blocked.say({ t: 'join', token });
+    assert.equal((await blocked.next()).reason, 'RATE_LIMITED');
+  } finally {
+    for (const s of sockets) s.close();
+    srv.stop();
+  }
+});

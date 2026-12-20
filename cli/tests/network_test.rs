@@ -1159,3 +1159,108 @@ async fn test_pcp_fallback_map_renew_and_unmap() {
     assert_eq!(unmap_calls.load(Ordering::SeqCst), 1);
     pcp_srv.abort();
 }
+
+#[test]
+fn test_upnp_security_ssrf_and_crlf_protections() {
+    use std::net::IpAddr;
+    use drop::upnp::{
+        is_valid_external_ip, is_valid_service_type, is_valid_upnp_router_ip,
+        send_delete_port_mapping_sync, validate_ssdp_location,
+    };
+
+    let router_ip: IpAddr = "192.168.1.1".parse().unwrap();
+    assert!(is_valid_upnp_router_ip(router_ip));
+    assert!(!is_valid_upnp_router_ip("127.0.0.1".parse().unwrap()));
+    assert!(!is_valid_upnp_router_ip("169.254.169.254".parse().unwrap()));
+    assert!(!is_valid_upnp_router_ip("8.8.8.8".parse().unwrap()));
+
+    // LOCATION valida coincide con IP del emisor UDP
+    assert!(validate_ssdp_location("http://192.168.1.1:5000/rootDesc.xml", router_ip).is_some());
+    // SSRF hacia localhost / metadata / DNS / esquema no-http / credenciales / CRLF -> rechazado
+    for bad in [
+        "http://127.0.0.1:8080/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://router.local:5000/rootDesc.xml",
+        "https://192.168.1.1:5000/rootDesc.xml",
+        "http://user:pass@192.168.1.1:5000/rootDesc.xml",
+        "http://192.168.1.2:5000/rootDesc.xml",
+        "http://192.168.1.1:5000/root\r\nX-Evil: 1",
+    ] {
+        assert!(
+            validate_ssdp_location(bad, router_ip).is_none(),
+            "LOCATION maliciosa aceptada: {bad:?}"
+        );
+    }
+    assert!(
+        validate_ssdp_location("http://127.0.0.1:5000/desc.xml", "127.0.0.1".parse().unwrap())
+            .is_none()
+    );
+
+    // controlURL apuntando a otro host (localhost / metadata) -> rechazado en parse_description_xml
+    let xml_ssrf = r#"<root><device><serviceList><service>
+      <serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+      <controlURL>http://127.0.0.1:9999/internal</controlURL>
+    </service></serviceList></device></root>"#;
+    assert!(parse_description_xml(xml_ssrf, "http://192.168.1.1:5000/rootDesc.xml").is_none());
+
+    // serviceType con inyeccion CRLF -> rechazado
+    let xml_crlf = "<root><device><serviceList><service>\
+      <serviceType>urn:schemas-upnp-org:service:WANIPConnection:1\r\nX-Injected: 1</serviceType>\
+      <controlURL>/ctl</controlURL>\
+    </service></serviceList></device></root>";
+    assert!(parse_description_xml(xml_crlf, "http://192.168.1.1:5000/rootDesc.xml").is_none());
+    assert!(is_valid_service_type("urn:schemas-upnp-org:service:WANIPConnection:2"));
+    assert!(!is_valid_service_type("urn:schemas-upnp-org:service:WANIPConnection:1\r\nHost: evil"));
+
+    // send_delete_port_mapping_sync rechaza serviceType malicioso o DNS sin abrir socket
+    assert!(!send_delete_port_mapping_sync(
+        "http://192.168.1.1:5000/ctl",
+        "urn:schemas-upnp-org:service:WANIPConnection:1\r\nX-Bad: 1",
+        ""
+    ));
+    assert!(!send_delete_port_mapping_sync(
+        "http://localhost:5000/ctl",
+        "urn:schemas-upnp-org:service:WANIPConnection:1",
+        ""
+    ));
+
+    // IP externa reportada por GetExternalIPAddress
+    assert_eq!(is_valid_external_ip("203.0.113.77").as_deref(), Some("203.0.113.77"));
+    for bad_ip in ["127.0.0.1", "192.168.1.1", "10.0.0.1", "169.254.169.254", "0.0.0.0", "evil.com"] {
+        assert!(is_valid_external_ip(bad_ip).is_none(), "IP externa invalida aceptada: {bad_ip}");
+    }
+}
+
+#[test]
+fn test_filter_offer_candidates_bounds_and_ssrf() {
+    use drop::discovery::{
+        MAX_OFFER_CANDIDATE_IPS, filter_offer_candidates, is_loopback_server_url,
+    };
+
+    assert!(is_loopback_server_url("http://127.0.0.1:3000"));
+    assert!(is_loopback_server_url("http://localhost:3000"));
+    assert!(is_loopback_server_url("http://[::1]:3000"));
+    assert!(!is_loopback_server_url("https://drop.oloxx.dev"));
+
+    let hostile = vec![
+        "127.0.0.1".into(),
+        "::1".into(),
+        "::ffff:127.0.0.1".into(),
+        "169.254.169.254".into(),
+        "0.0.0.0".into(),
+        "224.0.0.1".into(),
+        "fe80::1".into(),
+        "not-an-ip".into(),
+        "192.168.1.20".into(),
+        "203.0.113.5".into(),
+    ];
+    let remote = filter_offer_candidates(&hostile, false);
+    assert_eq!(remote, vec!["192.168.1.20", "203.0.113.5"]);
+
+    let local = filter_offer_candidates(&hostile, true);
+    assert!(local.contains(&"127.0.0.1".to_string()));
+    assert!(!local.contains(&"169.254.169.254".to_string()));
+
+    let many: Vec<String> = (1..=30).map(|i| format!("192.168.1.{i}")).collect();
+    assert_eq!(filter_offer_candidates(&many, false).len(), MAX_OFFER_CANDIDATE_IPS);
+}

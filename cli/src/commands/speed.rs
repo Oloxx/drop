@@ -1,18 +1,22 @@
 // Subcomando `drop speed` (modo anfitrion sin argumentos, modo cliente con codigo).
 
+use std::collections::HashMap;
 use std::env;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rand::RngCore;
 use serde_json::json;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
 
 use crate::cli::Options;
+use crate::crypto::{derive_key, proof_from_key, verify_proof};
 use crate::discovery::{
-    Broadcaster, connect_host, get_candidate_ips, is_local_address, listen_for_lan, plain_address,
-    probe_candidate_ips, rank_candidates, start_broadcasting,
+    Broadcaster, connect_host, filter_offer_candidates, get_candidate_ips, is_local_address,
+    is_loopback_server_url, listen_for_lan, plain_address, probe_candidate_ips, rank_candidates,
+    start_broadcasting,
 };
 use crate::listen::listen_any_family;
 use crate::shared::codes::{Lang, new_code, parse_code, random_room_id};
@@ -130,6 +134,8 @@ pub async fn run_speed_host(options: Options) -> i32 {
 
     let local_ips = get_candidate_ips();
     let ws_sender_opt = sig_client.as_ref().map(|(c, _)| c.sender.clone());
+    let key = derive_key(&code);
+    let mut pending_nonces: HashMap<u64, String> = HashMap::new();
 
     let mut channel: Option<SpeedChannel> = None;
 
@@ -188,6 +194,14 @@ pub async fn run_speed_host(options: Options) -> i32 {
                 if msg.get("t").and_then(|v| v.as_str()) == Some("guest")
                     && let Some(guest_id) = msg.get("guestId").and_then(|v| v.as_u64())
                 {
+                    let mut nonce_bytes = [0u8; 16];
+                    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+                    let nonce = hex::encode(nonce_bytes);
+                    if pending_nonces.len() >= 64 {
+                        pending_nonces.clear();
+                    }
+                    pending_nonces.insert(guest_id, nonce.clone());
+
                     let ws = ws_sender.clone();
                     let ips = local_ips.clone();
                     let ws_pub = ws_public_ip.clone();
@@ -227,14 +241,40 @@ pub async fn run_speed_host(options: Options) -> i32 {
                                 "ips": merged.candidate_ips,
                                 "port": offer_port,
                                 "upnp": upnp_ok,
+                                "nonce": nonce,
                             }),
                         );
                     });
+                } else if msg.get("t").and_then(|v| v.as_str()) == Some("guest-gone")
+                    && let Some(guest_id) = msg.get("guestId").and_then(|v| v.as_u64())
+                {
+                    pending_nonces.remove(&guest_id);
                 } else if msg.get("t").and_then(|v| v.as_str()) == Some("signal")
                     && msg.get("data").and_then(|d| d.get("type")).and_then(|v| v.as_str())
                         == Some("cli-speed-accept")
                     && let Some(guest_id) = msg.get("from").and_then(|v| v.as_u64())
                 {
+                    let proof = msg
+                        .get("data")
+                        .and_then(|d| d.get("proof"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let Some(expected_nonce) = pending_nonces.remove(&guest_id) else {
+                        let _ = ws_sender.send_signal(
+                            Some(guest_id),
+                            &json!({ "type": "cli-speed-denied", "reason": "BAD_SECRET" }),
+                        );
+                        ws_sender.report_bad_guest(guest_id);
+                        continue;
+                    };
+                    if !verify_proof(&key, &expected_nonce, proof) {
+                        let _ = ws_sender.send_signal(
+                            Some(guest_id),
+                            &json!({ "type": "cli-speed-denied", "reason": "BAD_SECRET" }),
+                        );
+                        ws_sender.report_bad_guest(guest_id);
+                        continue;
+                    }
                     let host_label = url::Url::parse(&options.server)
                         .ok()
                         .and_then(|u| u.host_str().map(|h| match u.port() {
@@ -376,6 +416,7 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
                         return 1;
                     }
                     if msg.get("t").and_then(|v| v.as_str()) == Some("signal")
+                        && msg.get("from").and_then(|v| v.as_u64()) == Some(0)
                         && let Some(d) = msg.get("data")
                         && d.get("type").and_then(|v| v.as_str()) == Some("cli-speed-offer")
                     {
@@ -401,14 +442,20 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
         })
         .unwrap_or_default();
     let port = offer.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+    let nonce = offer
+        .get("nonce")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
 
-    if !force_relay && port > 0 && !ips.is_empty() {
+    let safe_ips = filter_offer_candidates(&ips, is_loopback_server_url(&options.server));
+    if !force_relay && port > 0 && !safe_ips.is_empty() {
         {
             let mut out = std::io::stdout().lock();
             let _ = write!(out, "  {DIM}Comprobando ruta TCP directa con el anfitrión...{RESET}");
             let _ = out.flush();
         }
-        let ranked = rank_candidates(&ips, &get_candidate_ips());
+        let ranked = rank_candidates(&safe_ips, &get_candidate_ips());
         let probe = probe_candidate_ips(&ranked, port, 2500).await;
         print!("\r\x1b[K");
         if let Some((stream, ip)) = probe {
@@ -456,9 +503,17 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
         "  {CYAN}[MODO RELAY]{RESET} {DIM}Conexión directa no disponible, usando retransmisión por servidor...{RESET}\n"
     );
 
+    if nonce.is_empty() {
+        client.sender.close();
+        eprintln!("\n  {RED}Error: el anfitrión no envió nonce de autenticación para el modo Relay.{RESET}\n");
+        return 1;
+    }
+    let key = derive_key(&parsed.code);
+    let proof = proof_from_key(&key, &nonce);
+
     if client
         .sender
-        .send_signal(None, &json!({ "type": "cli-speed-accept" }))
+        .send_signal(None, &json!({ "type": "cli-speed-accept", "proof": proof }))
         .is_err()
     {
         return 1;
@@ -474,11 +529,25 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
             }
             match timeout(rem, client.events.recv()).await {
                 Ok(Some(WsEvent::Json(msg))) => {
+                    if msg.get("t").and_then(|v| v.as_str()) == Some("error") {
+                        let reason = msg.get("reason").and_then(|v| v.as_str()).unwrap_or("ERROR");
+                        eprintln!("\n  {RED}Error:{RESET} {}\n", translate_error(reason));
+                        return 1;
+                    }
                     if msg.get("t").and_then(|v| v.as_str()) == Some("signal")
-                        && msg.get("data").and_then(|d| d.get("type")).and_then(|v| v.as_str())
-                            == Some("cli-speed-ready")
+                        && msg.get("from").and_then(|v| v.as_u64()) == Some(0)
                     {
-                        break;
+                        match msg.get("data").and_then(|d| d.get("type")).and_then(|v| v.as_str()) {
+                            Some("cli-speed-ready") => break,
+                            Some("cli-speed-denied") => {
+                                eprintln!(
+                                    "\n  {RED}Error:{RESET} {}\n",
+                                    translate_error("BAD_SECRET")
+                                );
+                                return 1;
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Ok(Some(WsEvent::Closed)) | Ok(None) | Err(_) => {

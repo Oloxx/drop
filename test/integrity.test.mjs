@@ -166,4 +166,9 @@ test('Relay transfer verifies valid SHA-256 and rejects corrupted SHA-256', { ti
   const bad = await runCase('relay_bad.bin', '1'.repeat(64), 'bad');
   assert.notEqual(bad.code, 0);
   assert.equal(fs.existsSync(path.join(bad.outDir, 'relay_bad.bin')), false);
+
+  // Un sha256 vacio o ausente no puede saltarse la verificacion de integridad.
+  const empty = await runCase('relay_empty_sha.bin', '', 'empty');
+  assert.notEqual(empty.code, 0);
+  assert.equal(fs.existsSync(path.join(empty.outDir, 'relay_empty_sha.bin')), false);
 });

@@ -44,6 +44,70 @@ pub struct LatestRelease {
     pub assets: Vec<ReleaseAsset>,
 }
 
+pub fn is_valid_semver(ver: &str) -> bool {
+    let clean = ver.trim().trim_start_matches(['v', 'V']);
+    if clean.is_empty() || clean.len() > 64 {
+        return false;
+    }
+    let (core, pre) = match clean.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (clean, None),
+    };
+    let mut parts = core.split('.');
+    let Some(maj) = parts.next() else { return false };
+    let Some(min) = parts.next() else { return false };
+    let Some(pat) = parts.next() else { return false };
+    if parts.next().is_some() {
+        return false;
+    }
+    if [maj, min, pat]
+        .iter()
+        .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    if let Some(p) = pre
+        && (p.is_empty()
+            || p.contains("..")
+            || !p
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    {
+        return false;
+    }
+    true
+}
+
+/// Selecciona el asset de release exigiendo coincidencia exacta con `drop-v<version>-<sufijo>`.
+/// Esto vincula criptograficamente la version anunciada en `tag_name` con el nombre de fichero
+/// cubierto por la firma Minisign en `SHA256SUMS`, impidiendo ataques de rollback/downgrade.
+pub fn select_release_asset<'a>(
+    assets: &'a [ReleaseAsset],
+    version_clean: &str,
+    suffixes: &[&str],
+) -> Option<&'a ReleaseAsset> {
+    if !is_valid_semver(version_clean) {
+        return None;
+    }
+    suffixes.iter().find_map(|sfx| {
+        let expected_name = format!("drop-v{version_clean}-{sfx}");
+        assets.iter().find(|a| a.name == expected_name)
+    })
+}
+
+/// Extrae la version semver embebida en un nombre de asset oficial `drop-v<ver>-<sufijo>`.
+pub fn version_from_asset_name(asset_name: &str, suffixes: &[&str]) -> Option<String> {
+    let rest = asset_name.strip_prefix("drop-v")?;
+    for sfx in suffixes {
+        if let Some(ver) = rest.strip_suffix(&format!("-{sfx}"))
+            && is_valid_semver(ver)
+        {
+            return Some(ver.to_string());
+        }
+    }
+    None
+}
+
 pub fn parse_semver_triplet(ver: &str) -> [u64; 3] {
     let clean = ver.trim().trim_start_matches(['v', 'V']);
     let core = clean.split('-').next().unwrap_or(clean);
@@ -458,6 +522,13 @@ pub async fn run_update(
     };
 
     let latest_clean = release.tag_name.trim_start_matches(['v', 'V']);
+    if !is_valid_semver(latest_clean) {
+        eprintln!(
+            "\n  {RED}✖ Versión de release inválida: {}{RESET}\n",
+            release.tag_name
+        );
+        return 1;
+    }
     if !opts.force && !is_newer_version(latest_clean, current_version) {
         save_update_state(
             &state_file_path(),
@@ -473,19 +544,25 @@ pub async fn run_update(
     }
 
     let suffixes = target_asset_suffixes();
-    let selected = suffixes
-        .iter()
-        .find_map(|sfx| release.assets.iter().find(|a| a.name.ends_with(sfx)));
-
-    let Some(asset) = selected else {
+    let Some(asset) = select_release_asset(&release.assets, latest_clean, &suffixes) else {
         eprintln!(
-            "\n  {RED}✖ No hay binario disponible para {}-{} en la release {}. {RESET}\n",
+            "\n  {RED}✖ No hay binario oficial drop-v{latest_clean}-* para {}-{} en la release {}. {RESET}\n",
             env::consts::OS,
             env::consts::ARCH,
             release.tag_name
         );
         return 1;
     };
+    let Some(asset_ver) = version_from_asset_name(&asset.name, &suffixes) else {
+        eprintln!("\n  {RED}✖ Nombre de binario inesperado: {}{RESET}\n", asset.name);
+        return 1;
+    };
+    if asset_ver != latest_clean || (!opts.force && !is_newer_version(&asset_ver, current_version)) {
+        eprintln!(
+            "\n  {RED}✖ Posible degradación de versión detectada (binario v{asset_ver}, actual v{current_version}).{RESET}\n"
+        );
+        return 1;
+    }
 
     println!(
         "  {CYAN}Actualizando a {BOLD}v{latest_clean}{RESET}{CYAN} ({})...{RESET}",
@@ -734,6 +811,10 @@ pub async fn run_auto_update_once(cfg: AutoUpdateConfig) -> AutoUpdateOutcome {
     };
 
     let latest_clean = release.tag_name.trim_start_matches(['v', 'V']).to_string();
+    if !is_valid_semver(&latest_clean) {
+        record_error_backoff(&cfg.state_path, now, cfg.interval_secs, prev_state.as_ref());
+        return AutoUpdateOutcome::Skipped;
+    }
     if !is_newer_version(&latest_clean, &cfg.current_version) {
         save_update_state(
             &cfg.state_path,
@@ -761,13 +842,18 @@ pub async fn run_auto_update_once(cfg: AutoUpdateConfig) -> AutoUpdateOutcome {
     }
 
     let suffixes = target_asset_suffixes();
-    let Some(asset) = suffixes
-        .iter()
-        .find_map(|sfx| release.assets.iter().find(|a| a.name.ends_with(sfx)))
-    else {
+    let Some(asset) = select_release_asset(&release.assets, &latest_clean, &suffixes) else {
         record_error_backoff(&cfg.state_path, now, cfg.interval_secs, prev_state.as_ref());
         return AutoUpdateOutcome::Skipped;
     };
+    let Some(asset_ver) = version_from_asset_name(&asset.name, &suffixes) else {
+        record_error_backoff(&cfg.state_path, now, cfg.interval_secs, prev_state.as_ref());
+        return AutoUpdateOutcome::Skipped;
+    };
+    if asset_ver != latest_clean || !is_newer_version(&asset_ver, &cfg.current_version) {
+        record_error_backoff(&cfg.state_path, now, cfg.interval_secs, prev_state.as_ref());
+        return AutoUpdateOutcome::Skipped;
+    }
 
     let Ok(downloaded) = fetch_asset_bytes(&client, asset, token.as_deref(), false).await else {
         record_error_backoff(&cfg.state_path, now, cfg.interval_secs, prev_state.as_ref());

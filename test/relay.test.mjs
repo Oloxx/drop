@@ -267,3 +267,68 @@ test('relay CLI: receptor rechazado en peer_gate no puede iniciar transferencia 
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('speed relay CLI: cli-speed-accept sin proof válido es rechazado y un cliente legítimo completa (H-06)', { timeout: 60_000 }, async () => {
+  const server = await startServer();
+  const [cmd, hostArgs] = cliSpawnTarget(['speed', '--server', server.http, '--relay', '--time', '1']);
+  const host = spawn(cmd, hostArgs, {
+    env: { ...process.env, DROP_NO_UPNP: '1', DROP_NO_CONFIG: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  host.output = '';
+  host.stdout.on('data', (d) => { host.output += stripAnsi(d.toString()); });
+  host.stderr.on('data', (d) => { host.output += stripAnsi(d.toString()); });
+  host.waitFor = (re, ms) => new Promise((resolve, reject) => {
+    const check = () => {
+      const m = host.output.match(re);
+      if (m) { clearInterval(poll); clearTimeout(timer); resolve(m); }
+    };
+    const poll = setInterval(check, 50);
+    const timer = setTimeout(() => {
+      clearInterval(poll);
+      reject(new Error(`no apareció ${re} en la salida:\n${host.output}`));
+    }, ms);
+    check();
+  });
+  host.exited = new Promise((resolve) => host.on('close', (code) => resolve(code)));
+
+  let badWs = null;
+  let guest = null;
+  try {
+    const [, code] = await host.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const roomId = code.split('-')[0];
+
+    // 1. Atacante con solo los 4 digitos intenta cli-speed-accept sin proof -> rechazado
+    badWs = await openSocket(server.ws);
+    badWs.say({ t: 'join', token: roomId, name: 'attacker' });
+    await badWs.until((m) => m.t === 'joined');
+    const offer = await badWs.until((m) => m.t === 'signal' && m.data?.type === 'cli-speed-offer');
+    assert.equal(typeof offer.data.nonce, 'string');
+    assert.ok(offer.data.nonce.length >= 16);
+
+    badWs.say({ t: 'signal', data: { type: 'cli-speed-accept', proof: '0'.repeat(64) } });
+    const denied = await badWs.until((m) => m.t === 'signal' && m.data?.type === 'cli-speed-denied');
+    assert.equal(denied.data.reason, 'BAD_SECRET');
+    badWs.close();
+
+    // 2. Cliente legitimo con las 4 palabras completa la prueba de velocidad en modo relay
+    const [gCmd, gArgs] = cliSpawnTarget(['speed', code, '--server', server.http, '--relay', '--time', '1']);
+    guest = spawn(gCmd, gArgs, {
+      env: { ...process.env, DROP_NO_UPNP: '1', DROP_NO_CONFIG: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    guest.output = '';
+    guest.stdout.on('data', (d) => { guest.output += stripAnsi(d.toString()); });
+    guest.stderr.on('data', (d) => { guest.output += stripAnsi(d.toString()); });
+    guest.exited = new Promise((resolve) => guest.on('close', (c) => resolve(c)));
+
+    assert.equal(await guest.exited, 0, guest.output);
+    assert.equal(await host.exited, 0, host.output);
+    assert.match(guest.output, /Resultado de la prueba de velocidad/);
+  } finally {
+    badWs?.close();
+    if (guest && !guest.killed) guest.kill('SIGKILL');
+    if (!host.killed) host.kill('SIGKILL');
+    server.proc.kill('SIGKILL');
+  }
+});

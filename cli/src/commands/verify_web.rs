@@ -1,7 +1,7 @@
 // Subcomando `drop verify-web [url]`.
 
-use crate::ui::{BOLD, DIM, GREEN, RED, RESET};
-use crate::verifyweb::{verify_web, DEFAULT_REPO, VerifyOptions};
+use crate::ui::{BOLD, DIM, GREEN, RED, RESET, YELLOW};
+use crate::verifyweb::{verify_web, DEFAULT_REPO, OFFICIAL_BRANCH, VerifyOptions};
 
 pub async fn run_verify_web(raw_url: &str, version: &str) -> i32 {
     let url = if raw_url.contains("://") {
@@ -24,9 +24,17 @@ pub async fn run_verify_web(raw_url: &str, version: &str) -> i32 {
             let short = &report.commit[..12.min(report.commit.len())];
             if mismatches.is_empty() {
                 println!(
-                    "  {GREEN}✔ Todos los archivos ({}) son idénticos a public/ del commit {short}{RESET}\n",
+                    "  {GREEN}✔ Todos los archivos ({}) son idénticos a public/ del commit {short}{RESET}",
                     report.files.len()
                 );
+                if report.commits_behind_main > 0 {
+                    let n = report.commits_behind_main;
+                    let plural = if n == 1 { "commit" } else { "commits" };
+                    println!(
+                        "  {YELLOW}⚠ Aviso: este servidor va {n} {plural} por detrás de {OFFICIAL_BRANCH} (versión antigua).{RESET}"
+                    );
+                }
+                println!();
                 0
             } else {
                 println!(

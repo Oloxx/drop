@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::env;
 use std::io::{ErrorKind, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -11,12 +11,151 @@ use std::time::Duration;
 use rand::Rng;
 use regex::Regex;
 use reqwest::Client;
+use reqwest::redirect::Policy as RedirectPolicy;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{interval, timeout};
-use url::Url;
+use url::{Host, Url};
+
+const MAX_UPNP_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// Valida que el `serviceType` UPnP corresponda exactamente a WANIPConnection o WANPPPConnection v1/v2,
+/// impidiendo inyeccion de cabeceras CRLF o XML en SOAPAction / envelopes.
+pub fn is_valid_service_type(service_type: &str) -> bool {
+    matches!(
+        service_type,
+        "urn:schemas-upnp-org:service:WANIPConnection:1"
+            | "urn:schemas-upnp-org:service:WANIPConnection:2"
+            | "urn:schemas-upnp-org:service:WANPPPConnection:1"
+            | "urn:schemas-upnp-org:service:WANPPPConnection:2"
+    )
+}
+
+/// Comprueba si una IP puede corresponder a un router LAN valido en descubrimiento SSDP.
+/// Rechaza loopback (127/8), link-local/metadata (169.254/16), multicast, broadcast e IPs publicas.
+pub fn is_valid_upnp_router_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+            {
+                return false;
+            }
+            let octs = v4.octets();
+            let is_cgnat = octs[0] == 100 && (64..=127).contains(&octs[1]);
+            v4.is_private() || is_cgnat
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+fn has_http_forbidden_chars(s: &str) -> bool {
+    s.bytes()
+        .any(|b| b <= 0x20 || b == 0x7f || b == b'\r' || b == b'\n')
+}
+
+/// Valida una URL de control UPnP: esquema `http`, sin credenciales, host IP literal,
+/// puerto valido (> 0) y sin caracteres de control/CRLF en ruta o consulta.
+fn validate_upnp_url_basic(raw: &str) -> Option<(Url, IpAddr, u16)> {
+    if has_http_forbidden_chars(raw) {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let ip = match url.host()? {
+        Host::Ipv4(v4) => IpAddr::V4(v4),
+        Host::Ipv6(v6) => IpAddr::V6(v6),
+        Host::Domain(_) => return None,
+    };
+    let port = url.port_or_known_default()?;
+    if port == 0 {
+        return None;
+    }
+    if has_http_forbidden_chars(url.path()) {
+        return None;
+    }
+    if let Some(q) = url.query()
+        && has_http_forbidden_chars(q)
+    {
+        return None;
+    }
+    Some((url, ip, port))
+}
+
+/// Valida la cabecera `LOCATION:` de una respuesta SSDP contra la IP real del remitente UDP.
+pub fn validate_ssdp_location(location: &str, sender_ip: IpAddr) -> Option<Url> {
+    if !is_valid_upnp_router_ip(sender_ip) {
+        return None;
+    }
+    let (url, host_ip, _) = validate_upnp_url_basic(location)?;
+    if host_ip != sender_ip {
+        return None;
+    }
+    Some(url)
+}
+
+/// Valida que la IP externa reportada por `GetExternalIPAddress` sea una IP publica sintacticamente valida.
+pub fn is_valid_external_ip(raw: &str) -> Option<String> {
+    let ip: IpAddr = raw.trim().parse().ok()?;
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+            {
+                return None;
+            }
+            Some(v4.to_string())
+        }
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            if v6.is_unspecified() || v6.is_loopback() || v6.is_multicast() || is_ula || is_link_local {
+                return None;
+            }
+            Some(v6.to_string())
+        }
+    }
+}
+
+fn build_upnp_client(timeout_dur: Duration) -> Option<Client> {
+    Client::builder()
+        .timeout(timeout_dur)
+        .redirect(RedirectPolicy::none())
+        .no_proxy()
+        .build()
+        .ok()
+}
+
+async fn read_upnp_text_capped(mut res: reqwest::Response, max_bytes: usize) -> Option<String> {
+    if let Some(len) = res.content_length()
+        && len as usize > max_bytes
+    {
+        return None;
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return None;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).ok()
+}
 
 use crate::discovery::get_local_ips;
 use crate::natpmp::{
@@ -115,7 +254,7 @@ impl UpnpMapping {
                     "drop-p2p",
                     *lease_sec,
                 );
-                let Ok(client) = Client::builder().timeout(Duration::from_secs(5)).build() else {
+                let Some(client) = build_upnp_client(Duration::from_secs(5)) else {
                     return false;
                 };
                 let Ok(res) = client
@@ -171,7 +310,7 @@ impl UpnpMapping {
                 ..
             } => {
                 let soap = build_delete_port_mapping_soap(service_type, self.external_port);
-                if let Ok(client) = Client::builder().timeout(Duration::from_secs(3)).build() {
+                if let Some(client) = build_upnp_client(Duration::from_secs(3)) {
                     let _ = client
                         .post(control_url)
                         .header("Content-Type", "text/xml; charset=\"utf-8\"")
@@ -336,76 +475,78 @@ pub fn get_next_candidate_port(
 }
 
 pub fn send_delete_port_mapping_sync(control_url: &str, service_type: &str, soap_del: &str) -> bool {
-    let Ok(url) = Url::parse(control_url) else {
+    if !is_valid_service_type(service_type) {
+        return false;
+    }
+    let Some((url, ip, port)) = validate_upnp_url_basic(control_url) else {
         return false;
     };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let port = url.port_or_known_default().unwrap_or(80);
     let path = if let Some(q) = url.query() {
         format!("{}?{q}", url.path())
     } else {
         url.path().to_string()
     };
-    let Ok(mut stream) =
-        std::net::TcpStream::connect_timeout(&format!("{host}:{port}").parse().unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], port))), Duration::from_secs(2))
-    else {
-        // Fallback por si `host` necesita resolucion DNS
-        let Ok(stream) = std::net::TcpStream::connect((host, port)) else {
-            return false;
-        };
-        return send_raw_http(stream, host, port, &path, service_type, soap_del);
+    if has_http_forbidden_chars(&path) {
+        return false;
+    }
+    let host_hdr = match ip {
+        IpAddr::V4(v4) => format!("{v4}:{port}"),
+        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+    };
+    let addr = SocketAddr::new(ip, port);
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    send_raw_http_ref(&mut stream, host, port, &path, service_type, soap_del)
-}
-
-fn send_raw_http(
-    mut stream: std::net::TcpStream,
-    host: &str,
-    port: u16,
-    path: &str,
-    service_type: &str,
-    soap: &str,
-) -> bool {
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    send_raw_http_ref(&mut stream, host, port, path, service_type, soap)
+    send_raw_http_ref(&mut stream, &host_hdr, &path, service_type, soap_del)
 }
 
 fn send_raw_http_ref(
     stream: &mut std::net::TcpStream,
-    host: &str,
-    port: u16,
+    host_hdr: &str,
     path: &str,
     service_type: &str,
     soap: &str,
 ) -> bool {
+    if !is_valid_service_type(service_type)
+        || has_http_forbidden_chars(host_hdr)
+        || has_http_forbidden_chars(path)
+    {
+        return false;
+    }
     let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{service_type}#DeletePortMapping\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{soap}",
+        "POST {path} HTTP/1.1\r\nHost: {host_hdr}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{service_type}#DeletePortMapping\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{soap}",
         soap.len()
     );
     stream.write_all(req.as_bytes()).is_ok()
 }
 
 pub fn parse_description_xml(xml: &str, location: &str) -> Option<(String, String)> {
+    let (base, base_ip, _) = validate_upnp_url_basic(location)?;
     let svc_re = Regex::new(r"(?is)<service>.*?</service>").unwrap();
     let type_re = Regex::new(
-        r"(?i)<serviceType>\s*(urn:schemas-upnp-org:service:WAN(?:IP|PPP)Connection:[^<]+)\s*</serviceType>",
+        r"(?i)<serviceType>\s*(urn:schemas-upnp-org:service:WAN(?:IP|PPP)Connection:[12])\s*</serviceType>",
     )
     .unwrap();
     let url_re = Regex::new(r"(?i)<controlURL>\s*([^<]+)\s*</controlURL>").unwrap();
-    let base = Url::parse(location).ok()?;
 
     for m in svc_re.find_iter(xml) {
         let block = m.as_str();
         if let (Some(tc), Some(uc)) = (type_re.captures(block), url_re.captures(block)) {
             let service_type = tc[1].trim().to_string();
+            if !is_valid_service_type(&service_type) {
+                continue;
+            }
             let control_path = uc[1].trim();
-            if let Ok(resolved) = base.join(control_path) {
-                return Some((service_type, resolved.to_string()));
+            if has_http_forbidden_chars(control_path) {
+                continue;
+            }
+            if let Ok(resolved) = base.join(control_path)
+                && let Some((clean_url, resolved_ip, _)) = validate_upnp_url_basic(resolved.as_str())
+                && resolved_ip == base_ip
+            {
+                return Some((service_type, clean_url.to_string()));
             }
         }
     }
@@ -425,7 +566,7 @@ pub async fn discover_router(timeout_ms: u64) -> Option<UpnpRouter> {
         "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:service:WANPPPConnection:1\r\n\r\n",
     ];
     let loc_re = Regex::new(r"(?im)^LOCATION:\s*([^\r\n]+)").unwrap();
-    let client = Client::builder().timeout(Duration::from_secs(3)).build().ok()?;
+    let client = build_upnp_client(Duration::from_secs(3))?;
     let os_gateways = discover_gateway_ips();
 
     let mut set = JoinSet::new();
@@ -505,13 +646,17 @@ pub async fn discover_router(timeout_ms: u64) -> Option<UpnpRouter> {
                         };
                         let text = String::from_utf8_lossy(&buf[..n]);
                         if let Some(cap) = loc_re.captures(&text) {
-                            let location = cap[1].trim().to_string();
+                            let location_raw = cap[1].trim();
+                            let Some(location_url) = validate_ssdp_location(location_raw, rinfo.ip()) else {
+                                continue;
+                            };
+                            let location = location_url.to_string();
                             if !seen_locations.insert(location.clone()) {
                                 continue;
                             }
                             if let Ok(resp) = client.get(&location).send().await
                                 && resp.status().is_success()
-                                && let Ok(xml) = resp.text().await
+                                && let Some(xml) = read_upnp_text_capped(resp, MAX_UPNP_RESPONSE_BYTES).await
                                 && let Some((service_type, control_url)) =
                                     parse_description_xml(&xml, &location)
                             {
@@ -544,6 +689,9 @@ pub async fn discover_router(timeout_ms: u64) -> Option<UpnpRouter> {
 }
 
 pub async fn get_router_external_ip(control_url: &str, service_type: &str) -> Option<String> {
+    if !is_valid_service_type(service_type) || validate_upnp_url_basic(control_url).is_none() {
+        return None;
+    }
     let soap = format!(
         r#"<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
@@ -553,7 +701,7 @@ pub async fn get_router_external_ip(control_url: &str, service_type: &str) -> Op
 </s:Body>
 </s:Envelope>"#
     );
-    let client = Client::builder().timeout(Duration::from_secs(5)).build().ok()?;
+    let client = build_upnp_client(Duration::from_secs(5))?;
     let res = client
         .post(control_url)
         .header("Content-Type", "text/xml; charset=\"utf-8\"")
@@ -565,9 +713,9 @@ pub async fn get_router_external_ip(control_url: &str, service_type: &str) -> Op
     if !res.status().is_success() {
         return None;
     }
-    let text = res.text().await.ok()?;
+    let text = read_upnp_text_capped(res, MAX_UPNP_RESPONSE_BYTES).await?;
     let re = Regex::new(r"(?i)<NewExternalIPAddress>\s*([^<]+)\s*</NewExternalIPAddress>").unwrap();
-    re.captures(&text).map(|c| c[1].trim().to_string())
+    re.captures(&text).and_then(|c| is_valid_external_ip(&c[1]))
 }
 
 #[derive(Debug, Clone)]
@@ -913,19 +1061,12 @@ async fn map_upnp_via_router(
     preferred_external_port: Option<u16>,
     options: &MapPortOptions,
 ) -> MapOutcome {
+    if !is_valid_service_type(&router.service_type) || validate_upnp_url_basic(&router.control_url).is_none() {
+        return failed_map("Invalid UPnP router control URL or service type");
+    }
 
-    let client = match Client::builder().timeout(Duration::from_secs(5)).build() {
-        Ok(c) => c,
-        Err(e) => {
-            return MapOutcome::Failed(UpnpResult {
-                success: false,
-                external_port: None,
-                public_ip: None,
-                router_ip: None,
-                client_lan_ip: None,
-                reason: Some(e.to_string()),
-            });
-        }
+    let Some(client) = build_upnp_client(Duration::from_secs(5)) else {
+        return failed_map("Failed to build UPnP HTTP client");
     };
 
     let base_port = preferred_external_port.unwrap_or(internal_port);
@@ -982,7 +1123,9 @@ async fn map_upnp_via_router(
             break;
         }
 
-        let body_text = res.text().await.unwrap_or_default();
+        let body_text = read_upnp_text_capped(res, MAX_UPNP_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         if is_conflict_error(status, &body_text) {
             last_reason = format!("ConflictInMappingEntry (error 718) on port {candidate_port}");
             attempt += 1;

@@ -99,7 +99,10 @@ async fn test_relay_speed_channel_bidirectional_mock_ws() {
                         let _ = g_tx.send(Message::Binary(bin.slice(4..)));
                     }
                     Message::Text(txt) => {
-                        let _ = g_tx.send(Message::Text(txt));
+                        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                            val["from"] = json!(0);
+                            let _ = g_tx.send(Message::Text(val.to_string().into()));
+                        }
                     }
                     _ => {}
                 }
@@ -112,7 +115,10 @@ async fn test_relay_speed_channel_bidirectional_mock_ws() {
                         let _ = h_tx.send(Message::Binary(bin));
                     }
                     Message::Text(txt) => {
-                        let _ = h_tx.send(Message::Text(txt));
+                        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                            val["from"] = json!(1);
+                            let _ = h_tx.send(Message::Text(val.to_string().into()));
+                        }
                     }
                     _ => {}
                 }

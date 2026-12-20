@@ -78,6 +78,10 @@ const RELAY_WINDOW = 1500;
 // y servimos a todos en directo: lento, pero es lo que habia antes y funciona.
 const RELAY_LINK_TIMEOUT = 8000;
 
+// Un receptor que abre DataChannel pero nunca responde al reto `challenge`
+// se corta pasado este plazo para no dejar invitados sin autenticar en la sala.
+const PROOF_TIMEOUT = 15_000;
+
 const PATH_EVERY = 3000;   // cada cuanto refrescamos camino y latencia en la fila
 
 // ---------------------------------------------------------------- utilidades
@@ -683,6 +687,8 @@ function onGuestJoined(guestId, name) {
     onSas: (words) => row.sas(words),
     acked: 0,
     want: null,         // indices que ha pedido; null es el lote entero
+    verified: false,    // ha demostrado conocer las cuatro palabras
+    proofTimer: 0,
     cancelled: false,
     started: false,     // ya le estamos sirviendo (directo o por cadena)
     relayed: false,     // recibe los bytes de otro receptor, no de nosotros
@@ -714,6 +720,15 @@ function onGuestJoined(guestId, name) {
     row.state('verifying code…');
     conn.nonce = [...crypto.getRandomValues(new Uint8Array(16))]
       .map((b) => b.toString(16).padStart(2, '0')).join('');
+    conn.proofTimer = setTimeout(() => {
+      if (!conn.nonce || conn.verified || conn.cancelled) return;
+      conn.nonce = null;
+      conn.cancelled = true;
+      conn.rejected = true;
+      row.fail('verification timed out');
+      wsSend({ t: 'bad-guest', guestId });
+      try { conn.dc.close(); } catch { /* ya estaba cerrado */ }
+    }, PROOF_TIMEOUT);
     conn.dc.send(JSON.stringify({ k: 'challenge', nonce: conn.nonce }));
   };
 
@@ -721,8 +736,11 @@ function onGuestJoined(guestId, name) {
     if (typeof ev.data !== 'string') return;
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     if (msg.k === 'proof') {
       if (!conn.nonce) return;
+      clearTimeout(conn.proofTimer);
+      conn.proofTimer = 0;
       if (!timingSafeEqualStr(msg.proof, secretProof(conn.nonce, out.secret))) {
         // No sabe las palabras: se le echa y se avisa al servidor, que quema la
         // sala si esto se repite (alguien esta probando codigos contra ella).
@@ -735,6 +753,7 @@ function onGuestJoined(guestId, name) {
         return;
       }
       conn.nonce = null;
+      conn.verified = true;
       row.state('awaiting ack…');
       conn.dc.send(JSON.stringify({
         k: 'manifest',
@@ -742,7 +761,7 @@ function onGuestJoined(guestId, name) {
       }));
       return;
     }
-    if (conn.nonce) return;      // nada de protocolo antes de la prueba
+    if (!conn.verified) return;      // nada de protocolo antes de la prueba
     if (msg.k === 'accept') {
       // La eleccion vale lo que valga el primer `accept`: una vez en marcha,
       // cambiarla dejaria al receptor esperando archivos que no van a llegar.
@@ -799,7 +818,7 @@ function queueForStart(conn) {
 
 function maybeStartBatch() {
   if (!out.ready.length) return;
-  const idle = [...out.peers.values()].filter((c) => !c.started && !c.cancelled && !c.cli);
+  const idle = [...out.peers.values()].filter((c) => !c.started && !c.cancelled && !c.cli && c.verified);
   if (out.ready.length >= idle.length) return startBatch();
   if (!out.batchTimer) out.batchTimer = setTimeout(startBatch, RELAY_WINDOW);
 }
@@ -835,12 +854,19 @@ function startChain(batch) {
   // afinar mas, y cualquier orden ya es mejor que N copias por nuestro tubo.
   const chain = { batch, waiting: batch.length - 1, timer: 0, launched: false };
   for (let i = 0; i < batch.length - 1; i++) {
-    batch[i].chain = chain;
-    batch[i].relayTo = batch[i + 1].guestId;
-    batch[i + 1].relayFrom = batch[i].guestId;
-    batch[i].dc.send(JSON.stringify({ k: 'relay', to: batch[i + 1].guestId }));
-    batch[i + 1].relayed = true;
-    batch[i + 1].row.state('via peer…');
+    const up = batch[i];
+    const down = batch[i + 1];
+    up.chain = chain;
+    up.relayTo = down.guestId;
+    down.relayFrom = up.guestId;
+    // Autorizamos explicitamente el par en el servidor y avisamos al receptor de
+    // abajo por nuestro canal directo DTLS antes de que el eslabon abra oferta:
+    // asi nadie ajeno a la cadena puede iniciar un DataChannel con el receptor.
+    wsSend({ t: 'relay-allow', from: up.guestId, to: down.guestId });
+    down.dc.send(JSON.stringify({ k: 'upstream', from: up.guestId }));
+    up.dc.send(JSON.stringify({ k: 'relay', to: down.guestId }));
+    down.relayed = true;
+    down.row.state('via peer…');
   }
 
   // No mandamos nada hasta que los eslabones confirmen. Si empezasemos antes, el
@@ -867,9 +893,18 @@ function launchChain(chain, timedOut) {
   // Algun eslabon no ha llegado a abrirse. Deshacemos la cadena entera en vez de
   // adivinar donde esta rota: cada uno vuelve a comer directamente de nosotros.
   console.warn('drop: relay chain did not come up, serving everyone directly');
+  for (let i = 0; i < chain.batch.length - 1; i++) {
+    wsSend({ t: 'relay-revoke', from: chain.batch[i].guestId, to: chain.batch[i + 1].guestId });
+  }
   for (const conn of live) {
     conn.relayed = false;
-    if (conn.chain === chain) conn.dc.send(JSON.stringify({ k: 'unrelay' }));
+    conn.relayTo = null;
+    conn.relayFrom = null;
+    if (conn.chain === chain) {
+      conn.chain = null;
+      conn.dc.send(JSON.stringify({ k: 'unrelay' }));
+    }
+    conn.dc.send(JSON.stringify({ k: 'upstream', from: null }));
     sendAllFiles(conn);
   }
 }
@@ -975,6 +1010,16 @@ async function sendAllFiles(conn, fromIndex = 0, fromOffset = 0) {
       const sha256 = file.sha256 || hasher.digest();
       file.sha256 = sha256;
       renderFileList();
+      // Si este envio alimenta una cadena, enviamos el SHA-256 autoritativo
+      // tambien por el canal directo DTLS a cada receptor encadenado para que
+      // un eslabon intermedio no pueda sustituir archivos ni falsificar el hash.
+      if (conn.chain && conn.chain.batch[0] === conn) {
+        for (const peer of conn.chain.batch.slice(1)) {
+          if (!peer.cancelled && peer.relayed && peer.dc && peer.dc.readyState === 'open') {
+            peer.dc.send(JSON.stringify({ k: 'verify', index, sha256 }));
+          }
+        }
+      }
       dc.send(JSON.stringify({ k: 'end', index, sha256 }));
     }
     dc.send(JSON.stringify({ k: 'done' }));
@@ -990,6 +1035,8 @@ async function sendAllFiles(conn, fromIndex = 0, fromOffset = 0) {
 function dropPeer(guestId, why) {
   const conn = out.peers.get(guestId);
   if (!conn) return;
+  clearTimeout(conn.proofTimer);
+  conn.proofTimer = 0;
   conn.cancelled = true;
   resumePeer(conn);
   const queued = out.ready.indexOf(conn);
@@ -1012,6 +1059,8 @@ function dropPeer(guestId, why) {
  * websocket. Se lo decimos: el de abajo nos pedira desde donde seguir.
  */
 function repairChain(dead) {
+  if (dead.relayFrom) wsSend({ t: 'relay-revoke', from: dead.relayFrom, to: dead.guestId });
+  if (dead.relayTo) wsSend({ t: 'relay-revoke', from: dead.guestId, to: dead.relayTo });
   const up = out.peers.get(dead.relayFrom);
   if (up && up.dc && up.dc.readyState === 'open') {
     up.relayTo = null;
@@ -1322,12 +1371,17 @@ const rx = {
   key: null,
   opener: null,
   sas: null,
+  cliOffered: false,
   cliQueue: Promise.resolve(),
   cliBroken: false,
   links: new Map(),   // peerId -> conn  (0 es el emisor)
   host: null,         // dc de control con el emisor: nunca se sustituye
   up: null,           // conn por la que nos entran los bytes (emisor u otro receptor)
   down: null,         // conn a la que se los reenviamos, si somos eslabon
+  expectedUpstream: null,   // peerId autorizado por el emisor como eslabon de arriba
+  pendingUpstreamOffers: new Map(), // peerId -> data (solo si oferta llega antes que `upstream`)
+  hostHashes: new Map(),    // index -> sha256 enviado directamente por el emisor (peerId 0)
+  hostHashWaiters: new Map(),
   manifest: null,
   want: null,         // indices marcados en la oferta; null es el lote entero
   total: 0,           // de lo elegido, no del lote
@@ -1383,6 +1437,16 @@ function joinWithCode(code) {
   rx.code = parsed.code;
   rx.secret = parsed.secret;
   rx.roomId = parsed.roomId;
+  rx.isCli = false;
+  rx.cliOffered = false;
+  rx.cliBroken = false;
+  rx.key = null;
+  rx.opener = null;
+  rx.sas = null;
+  rx.expectedUpstream = null;
+  rx.pendingUpstreamOffers.clear();
+  rx.hostHashes.clear();
+  rx.hostHashWaiters.clear();
   showView('recv');
   return connectAndJoin(parsed);
 }
@@ -1520,19 +1584,55 @@ function attachInbound(conn, dc) {
   dc.onclose = () => (conn.peerId === 0 ? onHostGone() : onUpstreamLost(conn));
 }
 
+function recordHostHash(index, sha256) {
+  rx.hostHashes.set(index, sha256);
+  const waiter = rx.hostHashWaiters.get(index);
+  if (waiter) {
+    rx.hostHashWaiters.delete(index);
+    waiter(sha256);
+  }
+}
+
+function waitHostHash(index, timeoutMs = 5000) {
+  if (rx.hostHashes.has(index)) return Promise.resolve(rx.hostHashes.get(index));
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      rx.hostHashWaiters.delete(index);
+      resolve(null);
+    }, timeoutMs);
+    rx.hostHashWaiters.set(index, (sha) => {
+      clearTimeout(timer);
+      resolve(sha);
+    });
+  });
+}
+
 function onInbound(conn, ev) {
+  const fromHost = conn.peerId === 0;
+  // Un enlace que no es del emisor solo se acepta si fue autorizado por el
+  // emisor como nuestro eslabon de arriba (`expectedUpstream`) y ya aceptamos.
+  if (!fromHost && (!rx.accepted || conn.peerId !== rx.expectedUpstream)) return;
+
   if (typeof ev.data === 'string') {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     // `start`/`end`/`done` delimitan los datos, asi que bajan por la cadena en
     // banda con ellos: por el canal directo adelantarian a los ultimos trozos y
     // el de abajo cerraria el archivo a medias.
     if (msg.k === 'start' || msg.k === 'end' || msg.k === 'done') {
+      if (!rx.accepted) return;
       if (msg.k === 'start') rx.up = conn;
       forward(ev.data);
+      onControl(msg, fromHost);
+      return;
     }
-    onControl(msg);
+    // El resto de mensajes de control (`challenge`, `manifest`, `relay`,
+    // `upstream`, `verify`, `orphaned`, `unrelay`) SOLO se aceptan del emisor
+    // directo (peerId === 0), nunca de otro invitado.
+    if (fromHost) onControl(msg, true);
   } else {
+    if (!rx.accepted) return;
     rx.up = conn;
     forward(ev.data);      // reenviamos antes de escribir: es un salto menos de latencia
     onChunk(ev.data);
@@ -1568,7 +1668,7 @@ function sendUp(obj) {
 
 /** El emisor nos ha nombrado eslabon: abrimos el canal hacia el siguiente. */
 function openRelay(peerId) {
-  if (!peerId || (rx.down && rx.down.peerId === peerId)) return;
+  if (!peerId || peerId === rx.guestId || (rx.down && rx.down.peerId === peerId)) return;
   const conn = rx.links.get(peerId) || makeLink(peerId);
   const dc = conn.pc.createDataChannel('drop', { ordered: true });
   dc.binaryType = 'arraybuffer';
@@ -1619,6 +1719,7 @@ function recoverUpstream() {
   // cae antes de pasarnos el primer byte; si saliesemos aqui, a este receptor no
   // volveria a mandarle nadie nada y se quedaria esperando para siempre.
   rx.recovering = true;
+  rx.expectedUpstream = null;
   rx.up = rx.links.get(0) || null;
 
   if (rx.down) {
@@ -1635,31 +1736,59 @@ function recoverUpstream() {
   });
 }
 
-function onControl(msg) {
+function onControl(msg, fromHost = true) {
   switch (msg.k) {
     // El emisor no ensenia nada hasta que demostramos que sabemos las palabras.
     case 'challenge':
+      if (!fromHost) break;
       sendHost({ k: 'proof', proof: secretProof(msg.nonce, rx.secret || '') });
       break;
 
     case 'manifest':
+      if (!fromHost) break;
       rx.manifest = msg.files;
       showOffer(msg.files);
       break;
 
+    // El emisor nos indica que peer esta autorizado como eslabon de arriba.
+    case 'upstream':
+      if (!fromHost) break;
+      rx.expectedUpstream =
+        typeof msg.from === 'number' && Number.isSafeInteger(msg.from) && msg.from > 0
+          ? msg.from
+          : null;
+      if (rx.expectedUpstream && rx.pendingUpstreamOffers.has(rx.expectedUpstream)) {
+        const queued = rx.pendingUpstreamOffers.get(rx.expectedUpstream);
+        rx.pendingUpstreamOffers.delete(rx.expectedUpstream);
+        routeSignal(rx.expectedUpstream, queued);
+      }
+      if (!rx.expectedUpstream) rx.pendingUpstreamOffers.clear();
+      break;
+
+    // SHA-256 autoritativo del archivo enviado por el canal directo del emisor.
+    case 'verify':
+      if (!fromHost) break;
+      if (typeof msg.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(msg.sha256.trim())) {
+        recordHostHash(msg.index, msg.sha256.trim().toLowerCase());
+      }
+      break;
+
     // El emisor nos coloca en la cadena antes de mandar el primer byte.
     case 'relay':
+      if (!fromHost) break;
       openRelay(msg.to);
       break;
 
     // Se ha caido quien nos reenviaba y el emisor nos avisa antes de que se
     // entere nuestro propio canal, que puede tardar muchisimo.
     case 'orphaned':
+      if (!fromHost) break;
       recoverUpstream();
       break;
 
     // ...o se arrepiente porque algun eslabon no llego a abrirse.
     case 'unrelay':
+      if (!fromHost) break;
       if (rx.down) {
         try { rx.down.dc.close(); } catch { /* ya estaba cerrado */ }
         rx.down = null;
@@ -1700,16 +1829,23 @@ function onControl(msg) {
       rx.writes = rx.writes.then(async () => {
         if (rx.hasIntegrityError) return;
         const calculated = fileHasher ? fileHasher.digest() : null;
-        const expected = msg.sha256;
-        const verified = !expected || (calculated === expected);
+        const expected = typeof msg.sha256 === 'string' ? msg.sha256.trim().toLowerCase() : '';
+        const validExpected = /^[0-9a-f]{64}$/.test(expected);
+        let verified = validExpected && !!calculated && timingSafeEqualStr(calculated, expected);
+        // Si los bytes llegaron por un eslabon intermedio, el hash tambien debe
+        // coincidir con el `verify` enviado directamente por el emisor (peer 0).
+        if (verified && !fromHost) {
+          const hostSha = await waitHostHash(msg.index);
+          verified = !!hostSha && timingSafeEqualStr(calculated, hostSha);
+        }
 
         if (!verified) {
-          console.error(`SHA-256 mismatch for file ${msg.index}: expected ${expected}, got ${calculated}`);
+          console.error(`SHA-256 mismatch for file ${msg.index}: expected ${expected || '(missing)'}, got ${calculated}`);
           rx.hasIntegrityError = true;
           if (rx.sink && rx.sink.abort) await rx.sink.abort();
           else if (rx.sink) await rx.sink.close();
           rx.sink = null;
-          handleIntegrityFailure(msg.index, expected, calculated);
+          handleIntegrityFailure(msg.index, expected || '(missing)', calculated);
           return;
         }
 
@@ -1959,6 +2095,8 @@ function retryFile(index) {
   if (alertEl) alertEl.hidden = true;
   rx.hasIntegrityError = false;
   rx.finished = false;
+  rx.expectedUpstream = null;
+  rx.hostHashes.clear();
   if (rx.zipFactory) {
     rx.archive = rx.zipFactory();
     rx.received = 0;
@@ -2275,55 +2413,12 @@ function cliInbound(packet) {
   });
 }
 
-// Lo demas que pasa por aqui es la senializacion normal de WebRTC entre pares.
-function routeSignal(from, data) {
-  // Como EMISOR, todo `cli-*` viene de un receptor CLI al que servimos nosotros.
-  if (document.body.dataset.view === 'send' && typeof data.type === 'string' && data.type.startsWith('cli-')) {
-    onCliSignal(from, data);
-    return;
-  }
-  if (data.type === 'cli-offer') {
-    rx.isCli = true;
-    // La oferta es lo unico que llega en claro y trae la version. Otra version
-    // es otro cifrado y otra prueba: no se intenta entender a medias.
-    if (data.v !== PROTOCOL_VERSION) {
-      const theirs = data.v == null ? '0 (drop before 0.5.0)' : data.v;
-      $('#recv-title').textContent = 'version mismatch';
-      $('#join-error').hidden = false;
-      $('#join-error').textContent =
-        `The sender runs protocol v${theirs} and this page speaks v${PROTOCOL_VERSION}. Ask them to run \`drop update\`.`;
-      setStatus('incompatible sender', 'bad');
-      return;
-    }
-    // La clave se deriva con scrypt aqui mismo (~0,3 s, cede el hilo): con ella
-    // se responde al reto y se abrira todo lo que el emisor mande despues.
-    setStatus('deriving key…', 'live');
-    cliEnqueue(async () => {
-      const key = await deriveRoomKey(rx.roomId, rx.secret || '');
-      rx.key = key;
-      rx.opener = await openerFor(key);
-      rx.sas = sasFromKeyBytes(key, rx.roomId);
-      setStatus('verifying code…', 'live');
-      wsSend({ t: 'signal', data: { type: 'cli-proof', v: PROTOCOL_VERSION, proof: proofFromKey(key, data.nonce || '') } });
-    });
-    return;
-  }
-  // Todo lo demas que manda un emisor CLI viene sellado con la clave de la sala.
-  // Se abre en la cola, detras de lo que ya hubiera, y se despacha con su tipo.
-  if (data.type === 'cli-sealed') {
-    cliEnqueue(async () => routeSignal(from, await unsealFrame(rx.opener, data)));
-    return;
-  }
-  // El emisor ha dicho que no. El codigo era correcto: esto no es un fallo de
-  // emparejamiento, asi que se dice tal cual.
-  if (data.type === 'cli-denied') {
-    setStatus('sender declined', 'error');
-    $('#join-error').hidden = false;
-    $('#join-error').textContent = data.reason === 'VERSION'
-      ? `The sender runs protocol v${data.v} and this page speaks v${PROTOCOL_VERSION}. Ask them to run \`drop update\`.`
-      : 'The sender did not authorize this download.';
-    return;
-  }
+/**
+ * Despacha SOLO marcos de control CLI que han superado `unsealFrame` (AEAD
+ * AES-256-GCM con la clave scrypt de la sala). Nunca se invoca con JSON en claro.
+ */
+function handleSealedCliSignal(data) {
+  if (!data || typeof data !== 'object') return;
   if (data.type === 'cli-manifest') {
     rx.manifest = data.manifest || [];
     showOffer(rx.manifest);
@@ -2335,29 +2430,107 @@ function routeSignal(from, data) {
     return;
   }
   if (data.type === 'cli-start') {
+    if (!rx.accepted) return;
     // `offset` > 0 solo si lo pedimos en el `resume` del cli-accept (un archivo
     // que ya estaba en la carpeta); `start` lo trata igual que el web.
     const from = safeNonNegInt(data.offset) ?? 0;
-    onControl({ k: 'start', index: data.index, name: data.name, size: data.size, type: data.mime || '', from, path: data.path });
+    onControl({ k: 'start', index: data.index, name: data.name, size: data.size, type: data.mime || '', from, path: data.path }, true);
     return;
   }
   if (data.type === 'cli-end') {
-    onControl({ k: 'end', index: data.index, sha256: data.sha256 });
+    if (!rx.accepted) return;
+    onControl({ k: 'end', index: data.index, sha256: data.sha256 }, true);
     return;
   }
   if (data.type === 'cli-done') {
-    onControl({ k: 'done' });
+    if (!rx.accepted) return;
+    onControl({ k: 'done' }, true);
     return;
   }
+}
+
+// Lo demas que pasa por aqui es la senializacion normal de WebRTC entre pares.
+function routeSignal(from, data) {
+  if (!data || typeof data !== 'object') return;
+  // Como EMISOR, todo `cli-*` viene de un receptor CLI al que servimos nosotros.
   if (document.body.dataset.view === 'send') {
+    if (typeof data.type === 'string' && data.type.startsWith('cli-')) {
+      onCliSignal(from, data);
+      return;
+    }
     const conn = out.peers.get(from);
     if (conn) applySignal(conn, data).catch((err) => console.error('signal', err));
     return;
   }
+  if (document.body.dataset.view !== 'recv') return;
+
+  // Como RECEPTOR, todo `cli-*` solo puede venir del emisor (`from === 0`).
+  // Los marcos de sesion (`cli-manifest`, `cli-start`, `cli-end`, `cli-done`)
+  // solo se aceptan tras descifrar un sobre `cli-sealed`, nunca en texto plano.
+  if (typeof data.type === 'string' && data.type.startsWith('cli-')) {
+    if (from !== 0) return;
+    if (data.type === 'cli-offer') {
+      if (rx.cliOffered) return;
+      rx.cliOffered = true;
+      rx.isCli = true;
+      // La oferta es lo unico que llega en claro y trae la version. Otra version
+      // es otro cifrado y otra prueba: no se intenta entender a medias.
+      if (data.v !== PROTOCOL_VERSION) {
+        const theirs = data.v == null ? '0 (drop before 0.5.0)' : data.v;
+        $('#recv-title').textContent = 'version mismatch';
+        $('#join-error').hidden = false;
+        $('#join-error').textContent =
+          `The sender runs protocol v${theirs} and this page speaks v${PROTOCOL_VERSION}. Ask them to run \`drop update\`.`;
+        setStatus('incompatible sender', 'bad');
+        return;
+      }
+      // La clave se deriva con scrypt aqui mismo (~0,3 s, cede el hilo): con ella
+      // se responde al reto y se abrira todo lo que el emisor mande despues.
+      setStatus('deriving key…', 'live');
+      cliEnqueue(async () => {
+        const key = await deriveRoomKey(rx.roomId, rx.secret || '');
+        rx.key = key;
+        rx.opener = await openerFor(key);
+        rx.sas = sasFromKeyBytes(key, rx.roomId);
+        setStatus('verifying code…', 'live');
+        wsSend({ t: 'signal', data: { type: 'cli-proof', v: PROTOCOL_VERSION, proof: proofFromKey(key, data.nonce || '') } });
+      });
+      return;
+    }
+    if (data.type === 'cli-sealed') {
+      cliEnqueue(async () => {
+        if (!rx.opener) throw new Error('sealed frame before key');
+        handleSealedCliSignal(await unsealFrame(rx.opener, data));
+      });
+      return;
+    }
+    // El emisor ha dicho que no. El codigo era correcto: esto no es un fallo de
+    // emparejamiento, asi que se dice tal cual.
+    if (data.type === 'cli-denied') {
+      setStatus('sender declined', 'error');
+      $('#join-error').hidden = false;
+      $('#join-error').textContent = data.reason === 'VERSION'
+        ? `The sender runs protocol v${data.v} and this page speaks v${PROTOCOL_VERSION}. Ask them to run \`drop update\`.`
+        : 'The sender did not authorize this download.';
+      return;
+    }
+    return;
+  }
+
   let conn = rx.links.get(from);
   if (!conn) {
-    // Otro receptor de la sala se ofrece como nuestro eslabon de arriba.
-    if (!data.sdp) return;      // ICE huerfano de un enlace que ya no existe
+    // Otro receptor de la sala solo puede ofrecerse como eslabon de arriba si el
+    // emisor (peer 0) nos ha anunciado previamente ese `peerId` (`upstream`).
+    if (from === 0 || !rx.accepted) return;
+    if (!data.sdp || data.sdp.type !== 'offer') return;
+    if (from !== rx.expectedUpstream) {
+      // Si la oferta llego milisegundos antes que el `upstream` por DTLS, la
+      // retenemos sin crear RTCPeerConnection ni contestar hasta autorizacion.
+      if (rx.expectedUpstream === null && rx.pendingUpstreamOffers.size < 4) {
+        rx.pendingUpstreamOffers.set(from, data);
+      }
+      return;
+    }
     conn = makeLink(from);
     conn.pc.ondatachannel = (e) => attachInbound(conn, e.channel);
     // Respaldo por si el aviso del emisor no llega (se ha ido el tambien).

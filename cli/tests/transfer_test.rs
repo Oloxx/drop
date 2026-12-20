@@ -591,9 +591,18 @@ async fn test_relay_receive_acks_and_tamper_detection() {
 
     // Esperar a cli-accept
     tokio::time::sleep(Duration::from_millis(60)).await;
+    // Un invitado no autorizado (`from != 0`) no debe poder cancelar ni inyectar frames
     ev_tx
         .send(WsEvent::Json(json!({
             "t": "signal",
+            "from": 42,
+            "data": { "type": "cli-error", "message": "spoofed cancel" }
+        })))
+        .unwrap();
+    ev_tx
+        .send(WsEvent::Json(json!({
+            "t": "signal",
+            "from": 0,
             "data": seal_frame(&json!({ "type": "cli-start", "index": 0, "name": "grande.bin", "size": body.len(), "offset": 0 }), &key)
         })))
         .unwrap();
@@ -604,12 +613,14 @@ async fn test_relay_receive_acks_and_tamper_detection() {
     ev_tx
         .send(WsEvent::Json(json!({
             "t": "signal",
+            "from": 0,
             "data": seal_frame(&json!({ "type": "cli-end", "index": 0, "sha256": sha_hex(&body) }), &key)
         })))
         .unwrap();
     ev_tx
         .send(WsEvent::Json(json!({
             "t": "signal",
+            "from": 0,
             "data": seal_frame(&json!({ "type": "cli-done" }), &key)
         })))
         .unwrap();
@@ -659,6 +670,7 @@ async fn test_relay_receive_acks_and_tamper_detection() {
     ev_tx2
         .send(WsEvent::Json(json!({
             "t": "signal",
+            "from": 0,
             "data": seal_frame(&json!({ "type": "cli-start", "index": 0, "name": "bad.bin", "size": 10, "offset": 0 }), &key)
         })))
         .unwrap();
@@ -936,4 +948,99 @@ async fn test_single_file_only_rejects_multi_and_wrong_code_does_not_claim_stdin
     );
 
     let _ = std::fs::remove_dir_all(&work);
+}
+
+#[tokio::test]
+async fn test_file_sink_rejects_empty_or_invalid_sha256() {
+    let out = scratch("drop-empty-sha");
+    let _g = CleanDir(out.clone());
+
+    for bad_sha in ["", "   ", "deadbeef", &"z".repeat(64)] {
+        let mut reserved = HashSet::new();
+        let res = reserve_output_path(&out, "dato.bin", &mut reserved, false, false, Some(4), None)
+            .unwrap();
+        let mut sink = drop::transfer::open_file_sink(&res, false, None)
+            .await
+            .unwrap();
+        sink.write_chunk(b"hola").await.unwrap();
+        let err = sink.commit(bad_sha).await.unwrap_err();
+        assert_eq!(err.code, "INTEGRITY_MISMATCH", "sha {bad_sha:?} debe fallar");
+        assert!(!res.final_path.exists());
+        assert!(!res.part_path.exists());
+    }
+}
+
+#[test]
+fn test_safe_output_path_rejects_windows_drive_ads_reserved_and_dot_root_escape() {
+    let dot = std::path::Path::new(".");
+    assert_eq!(safe_output_path(dot, "ok.txt", None).unwrap(), dot.join("ok.txt"));
+    assert_eq!(
+        safe_output_path(dot, "ok.txt", Some("sub/ok.txt")).unwrap(),
+        dot.join("sub").join("ok.txt")
+    );
+
+    for bad_name in [
+        "C:escape.txt",
+        "D:foo.txt",
+        "archivo.txt:ads",
+        "CON",
+        "nul.txt",
+        "COM1",
+        "LPT9.log",
+        "doc\u{202E}txt.exe",
+        "ctrl\x1bname.txt",
+        "trailing.",
+        "trailing ",
+    ] {
+        let err = safe_output_path(dot, bad_name, None).unwrap_err();
+        assert_eq!(err.code, "UNSAFE_NAME", "bare {bad_name:?} debe fallar con -o .");
+    }
+
+    for bad_path in [
+        "C:../escape.txt",
+        "C:foo/bar.txt",
+        "sub/file.txt:stream",
+        "sub/CON.txt",
+        "sub/evil\u{202E}gpj.exe",
+    ] {
+        let err = safe_output_path(dot, "x.txt", Some(bad_path)).unwrap_err();
+        assert_eq!(err.code, "UNSAFE_NAME", "rel {bad_path:?} debe fallar con -o .");
+    }
+}
+
+#[tokio::test]
+async fn test_reserve_and_open_rejects_symlink_escape() {
+    let out = scratch("drop-sym-out");
+    let outside = scratch("drop-sym-outside");
+    let _g1 = CleanDir(out.clone());
+    let _g2 = CleanDir(outside.clone());
+
+    let link = out.join("escape_link");
+    #[cfg(unix)]
+    let sym_res = std::os::unix::fs::symlink(&outside, &link);
+    #[cfg(windows)]
+    let sym_res = std::os::windows::fs::symlink_dir(&outside, &link);
+
+    if let Err(e) = sym_res {
+        // En Windows sin Modo Desarrollador / privilegios de symlink, comprobar al menos que
+        // la creacion de directorios normales sigue funcionando.
+        if cfg!(windows) && e.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("No se pudo crear symlink de prueba: {e}");
+    }
+
+    let mut reserved = HashSet::new();
+    let err = reserve_output_path(
+        &out,
+        "pwned.txt",
+        &mut reserved,
+        true,
+        false,
+        Some(4),
+        Some("escape_link/pwned.txt"),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "UNSAFE_NAME");
+    assert!(!outside.join("pwned.txt").exists());
 }

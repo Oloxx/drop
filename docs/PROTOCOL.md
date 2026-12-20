@@ -41,8 +41,10 @@ All JSON messages carry a `t` field. Unknown or malformed shapes are closed with
 |---|---|---|---|
 | `host` | `v: 2` | sender | Opens a room. Without `v: 2`, server replies `error VERSION`. `/speed` sends `link: true` and receives a 96-bit base64url token. |
 | `join` | `token`, `name?` | receiver | Joins room `token` (4 digits). `name` is informational; `'cli'` signals a `drop recv` peer so a web sender uses `cli-*` relay (§7). |
-| `signal` | `to?`, `data` | either | Blindly forwards `data` (SDP or ICE). Sender sets `to` to target `guestId`; a receiver without `to` targets the sender, and with `to` targets **another receiver in the same room** (chain links, §6). |
-| `bad-guest` | `guestId` | sender | Reports a receiver that failed secret verification. Server sends `error BAD_SECRET` and kicks it; on the 5th failure (`BAD_GUEST_MAX`), burns the room (`BURNED`). |
+| `signal` | `to?`, `data` | either | Blindly forwards `data` (SDP or ICE). Sender sets `to` to target `guestId`; a receiver without `to` targets the sender, and with `to` targets **another receiver in the same room** only if the sender explicitly authorized the pair via `relay-allow` (§6). |
+| `relay-allow` | `from`, `to` | sender | Authorizes bidirectional `signal` forwarding between receivers `from` and `to` in the same room for a fanout chain link. |
+| `relay-revoke` | `from`, `to` | sender | Revokes a previously authorized `relay-allow` link (also cleaned up automatically when either guest disconnects). |
+| `bad-guest` | `guestId` | sender | Reports a receiver that failed secret verification. Server sends `error BAD_SECRET` and kicks it; on the 5th failure (`BAD_GUEST_MAX`), burns the room (`BURNED`) and closes sockets. |
 
 `data` in `signal` is `{ sdp: RTCSessionDescription }` or `{ ice: RTCIceCandidate }`. When a CLI participates, `cli-*` JSON messages also travel inside `signal`, and WebSocket **binary frames** carry encrypted CLI relay chunks prefixed with a 4-byte `guestId` header that the server routes without inspecting.
 
@@ -132,7 +134,9 @@ The sender picks chunk size with `chunkFor(pc)`: `pc.sctp.maxMessageSize` clampe
 | `complete` | R→S | — | control | All files verified and closed. |
 | `bye` | R→S | — | control | Receiver aborted; wakes sender if paused on `hold`. |
 | `resume` | R→S | `index`, `offset` | control | Requests direct continuation from `offset` (§5, §6.4). |
-| `relay` | S→R | `to` (`guestId`) | control | Instructs peer to open a DataChannel to `to` and forward inbound chunks/markers (§6). |
+| `relay` | S→R | `to` (`guestId`) | control | Instructs peer to open a DataChannel to `to` and forward inbound chunks/markers (§6). Host-only (`peerId === 0`). |
+| `upstream` | S→R | `from` (`guestId` or `null`) | control | Authorizes `from` as the expected upstream chain peer before accepting an SDP offer or forwarded data from it (§6). Host-only (`peerId === 0`). |
+| `verify` | S→R | `index`, `sha256` | control | Authoritative SHA-256 sent directly by the sender to chained receivers so an intermediate peer cannot substitute a file and its hash (§6). Host-only (`peerId === 0`). |
 | `linked` | R→S | — | control | Downstream relay DataChannel to `to` is open. |
 | `unrelay` | S→R | — | control | Stop forwarding; close downstream link. |
 | `orphaned` | S→R | — | control | Upstream link died: drop downstream link and issue `resume`. |
