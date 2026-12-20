@@ -11,7 +11,9 @@ import { randomRoomId, ROOM_ID_DIGITS } from '../public/shared/codes.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Leido una vez: la imagen copia package.json para `npm ci`, asi que esta.
 const PKG_VERSION = JSON.parse(readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version;
-const PORT = process.env.PORT || 3000;
+const rawPort = process.env.PORT;
+const parsedPort = rawPort !== undefined && rawPort !== '' ? Number(rawPort) : NaN;
+const PORT = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 3000;
 
 // El servidor SOLO reparte identificadores publicos de sala (4 digitos). La parte
 // secreta del codigo -- las palabras -- la genera el cliente y no llega hasta aqui
@@ -344,8 +346,7 @@ const normOrigin = (o) => {
 const DEFAULT_ORIGINS = [
   'https://drop.oloxx.dev',
   process.env.DROP_DOMAIN && `https://${process.env.DROP_DOMAIN}`,
-  `http://localhost:${PORT}`,
-  `http://127.0.0.1:${PORT}`,
+  ...(PORT > 0 ? [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`] : []),
 ].filter(Boolean);
 
 const ALLOWED_ORIGINS = new Set(
@@ -920,7 +921,12 @@ const sweepIdle = setInterval(() => {
 sweepIdle.unref?.();
 
 server.listen(PORT, () => {
-  log(`Drop escuchando en http://localhost:${PORT}`);
+  const actualPort = server.address().port;
+  if (!process.env.DROP_ALLOWED_ORIGINS) {
+    ALLOWED_ORIGINS.add(`http://localhost:${actualPort}`);
+    ALLOWED_ORIGINS.add(`http://127.0.0.1:${actualPort}`);
+  }
+  log(`Drop escuchando en http://localhost:${actualPort}`);
   // Una lista mal puesta se nota como "la web no conecta" y nada mas: dejarla
   // escrita al arrancar es lo que ahorra buscarlo a ciegas.
   log('origenes permitidos:', ORIGIN_ANY ? '(cualquiera)' : [...ALLOWED_ORIGINS].join(', '));

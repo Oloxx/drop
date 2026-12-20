@@ -6,9 +6,9 @@
 // limpio y en un runner de CI, y que cada fichero de tests tenga sus propias
 // cuotas por IP sin pisar las de los demas.
 //
-// El puerto lo elige el sistema (`freePort`), asi que dos ficheros de tests
-// pueden correr a la vez sin chocar, y el origen que el servidor acepta por
-// defecto (`http://localhost:<PORT>`) sale de ese mismo puerto.
+// El puerto lo elige el sistema (`PORT=0` al arrancar el servidor), asi que no
+// hay carrera entre pedir un puerto libre y ocuparlo, dos ficheros de tests
+// pueden correr a la vez sin chocar y el origen por defecto sale del puerto real.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -35,12 +35,12 @@ export function cliSpawnTarget(args = []) {
   return [CLI_BIN, args];
 }
 
-/** Un puerto libre, pidiendoselo al sistema y soltandolo acto seguido. */
+/** Un puerto libre en wildcard (mismo enlace que usan el servidor y el CLI). */
 export function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
+    srv.listen(0, () => {
       const { port } = srv.address();
       srv.close(() => resolve(port));
     });
@@ -48,18 +48,18 @@ export function freePort() {
 }
 
 /**
- * Arranca `server/index.js` en un puerto efimero y espera a que escuche.
+ * Arranca `server/index.js` en un puerto efimero (`PORT=0`) y espera a que escuche.
  *
  * Devuelve las dos URL que hacen falta (`http` y `ws`), el proceso y un `stop()`
  * idempotente. `env` se mezcla con el entorno del proceso, para los tests que
  * necesitan limites ridiculos o un TURN de mentira.
  */
 export async function startServer(env = {}) {
-  const port = await freePort();
   const proc = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, PORT: String(port), ...env },
+    env: { ...process.env, PORT: '0', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const closed = new Promise((resolve) => proc.once('close', resolve));
 
   // La salida se guarda entera: si el arranque falla, el mensaje del servidor
   // explica por que mucho mejor que un tiempo de espera agotado.
@@ -67,13 +67,14 @@ export async function startServer(env = {}) {
   proc.stdout.on('data', (d) => { output += d.toString(); });
   proc.stderr.on('data', (d) => { output += d.toString(); });
 
-  await new Promise((resolve, reject) => {
+  const port = await new Promise((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error(`el servidor no arranco en 10s:\n${output}`)),
       10_000,
     );
     const check = () => {
-      if (output.includes('Drop escuchando')) { clearTimeout(timer); resolve(); }
+      const match = output.match(/Drop escuchando en http:\/\/localhost:(\d+)/);
+      if (match) { clearTimeout(timer); resolve(Number(match[1])); }
     };
     proc.stdout.on('data', check);
     proc.on('error', (err) => { clearTimeout(timer); reject(err); });
@@ -93,7 +94,12 @@ export async function startServer(env = {}) {
     // que mandan cabecera Origin necesitan uno que cuadre.
     origin: `http://localhost:${port}`,
     output: () => output,
-    stop: () => { if (!proc.killed) proc.kill(); },
+    stop: () => {
+      if (proc.exitCode === null && proc.signalCode === null && !proc.killed) {
+        proc.kill();
+      }
+      return closed;
+    },
   };
 }
 
