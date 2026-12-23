@@ -4,7 +4,7 @@
 // 1. Que `scripts/winget.mjs` nunca genere un manifiesto si falta `SHA256SUMS.minisig`
 //    o si la firma no valida con la clave publica empotrada en `cli/src/cli.rs`.
 // 2. Que la estructura de directorio (`manifests/o/Oloxx/drop/<ver>/`) y los campos
-//    YAML cumplan el esquema 1.12.0 (validado tambien por `winget validate` en Windows).
+//    YAML cumplan el esquema 1.28.0 (validado tambien por `winget validate` en Windows).
 // 3. Que `--submit` solo modifique los 3 ficheros del manifiesto, evite duplicados y
 //    escoja bien entre `New package` y `New version`.
 import test from 'node:test';
@@ -79,7 +79,7 @@ test('parseSums y buildManifests generan estructura y campos WinGet validos', ()
     'Oloxx.drop.installer.yaml',
     'Oloxx.drop.locale.en-US.yaml',
   ]);
-  assert.match(manifest.files['Oloxx.drop.yaml'], /ManifestVersion: 1\.12\.0/);
+  assert.match(manifest.files['Oloxx.drop.yaml'], /ManifestVersion: 1\.28\.0/);
   assert.match(manifest.files['Oloxx.drop.installer.yaml'], /InstallerType: portable/);
   assert.match(manifest.files['Oloxx.drop.installer.yaml'], /- drop\b/);
   assert.match(manifest.files['Oloxx.drop.installer.yaml'], new RegExp(`InstallerSha256: ${sha.toUpperCase()}`));
@@ -88,6 +88,10 @@ test('parseSums y buildManifests generan estructura y campos WinGet validos', ()
     /InstallerUrl: https:\/\/github\.com\/Oloxx\/drop\/releases\/download\/v1\.0\.0\/drop-v1\.0\.0-windows-x64\.exe/,
   );
   assert.match(manifest.files['Oloxx.drop.locale.en-US.yaml'], /PackageUrl: https:\/\/github\.com\/Oloxx\/drop/);
+  assert.match(
+    manifest.files['Oloxx.drop.locale.en-US.yaml'],
+    /PrivacyUrl: https:\/\/github\.com\/Oloxx\/drop\/blob\/main\/docs\/PRIVACY\.md/,
+  );
 
   assert.throws(() => buildManifests({ version: 'bad', sha256: sha, releaseDate: '2026-11-15' }), /Version no valida/);
   assert.throws(() => buildManifests({ version: '1.0.0', sha256: 'zz', releaseDate: '2026-11-15' }), /SHA-256 no valido/);
@@ -339,7 +343,7 @@ test('submitWingetPr crea rama limpia con los 3 manifiestos y evita PR duplicada
   }
 });
 
-test('validateWingetManifest solo tolera aviso de URL de esquema 1.12.0 en winget antiguo', () => {
+test('validateWingetManifest solo tolera aviso de URL de esquema 1.28.0 en winget antiguo', () => {
   // 1. Exito estricto a la primera.
   const calls1 = [];
   const ok = validateWingetManifest('C:/dummy', {
@@ -351,13 +355,13 @@ test('validateWingetManifest solo tolera aviso de URL de esquema 1.12.0 en winge
   assert.equal(ok.usedIgnoreWarnings, false);
   assert.equal(calls1.length, 1);
 
-  // 2. Winget < 1.12: unico aviso esperado de SchemaHeader -> reintenta con --ignore-warnings y pasa.
+  // 2. Winget antiguo: unico aviso esperado de SchemaHeader -> reintenta con --ignore-warnings y pasa.
   const calls2 = [];
   const legacyWarningOutput = [
     'Manifest validation succeeded with warnings.',
-    'Manifest Warning: The schema header URL does not match the expected pattern. Value: # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json Line: 1, Column: 25 File: Oloxx.drop.installer.yaml',
-    'Manifest Warning: The schema header URL does not match the expected pattern. Value: # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json Line: 1, Column: 25 File: Oloxx.drop.locale.en-US.yaml',
-    'Manifest Warning: The schema header URL does not match the expected pattern. Value: # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.12.0.schema.json Line: 1, Column: 25 File: Oloxx.drop.yaml',
+    'Manifest Warning: The schema header URL does not match the expected pattern. Value: # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json Line: 1, Column: 25 File: Oloxx.drop.installer.yaml',
+    'Manifest Warning: The schema header URL does not match the expected pattern. Value: # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json Line: 1, Column: 25 File: Oloxx.drop.locale.en-US.yaml',
+    'Manifest Warning: The schema header URL does not match the expected pattern. Value: # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json Line: 1, Column: 25 File: Oloxx.drop.yaml',
   ].join('\n');
   const compat = validateWingetManifest('C:/dummy', {
     verbose: true,

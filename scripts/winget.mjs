@@ -19,7 +19,7 @@ export const DEFAULT_REPO = 'Oloxx/drop';
 export const UPSTREAM_REPO = 'microsoft/winget-pkgs';
 export const PACKAGE_ID = 'Oloxx.drop';
 export const PUBLIC_KEY = 'RWQqNnfqvCrj+eavJ9njz2vCoHaC8YnLqjsvNBMndz3hBroQLpou7+Kp';
-export const SCHEMA_VERSION = '1.12.0';
+export const SCHEMA_VERSION = '1.28.0';
 
 function normalizeTagAndVersion(rawTag) {
   const clean = String(rawTag || '').trim();
@@ -48,7 +48,7 @@ export function parseSums(text) {
 }
 
 /**
- * Construye los tres ficheros YAML del manifiesto multiarchivo WinGet (`1.12.0`).
+ * Construye los tres ficheros YAML del manifiesto multiarchivo WinGet (`1.28.0`).
  */
 export function buildManifests({ version, sha256, releaseDate, tag }) {
   const ver = String(version || '').replace(/^v/i, '');
@@ -108,6 +108,7 @@ export function buildManifests({ version, sha256, releaseDate, tag }) {
     'Publisher: Oloxx',
     'PublisherUrl: https://github.com/Oloxx',
     'PublisherSupportUrl: https://github.com/Oloxx/drop/issues',
+    `PrivacyUrl: https://github.com/${DEFAULT_REPO}/blob/main/docs/PRIVACY.md`,
     'Author: Àlex Rodriguez (Oloxx)',
     'PackageName: drop',
     `PackageUrl: https://github.com/${DEFAULT_REPO}`,
@@ -327,7 +328,7 @@ function buildPrBody({ version, isNewPackage }) {
     '- [x] Checked that there are no duplicate open pull requests for this package version',
     '- [x] This PR only modifies one manifest directory under `manifests/`',
     '- [x] Verified `SHA256SUMS` signature with Minisign before generating manifests',
-    '- [x] Manifest conforms to the 1.12.0 schema',
+    `- [x] Manifest conforms to the ${SCHEMA_VERSION} schema`,
     '',
   ].join('\n');
 }
@@ -353,9 +354,9 @@ function isOnlyOutdatedSchemaHeaderWarning(output, schemaVersion = SCHEMA_VERSIO
 /**
  * Valida un directorio de manifiestos con `winget validate --manifest`.
  *
- * Las imagenes antiguas de Windows (p. ej. `windows-latest` con winget < 1.12)
+ * Las imagenes antiguas de Windows (p. ej. `windows-latest` con winget antiguo)
  * validan el esquema completo pero devuelven el codigo `2316632104` porque la URL
- * `# yaml-language-server: $schema=...1.12.0.schema.json` no esta en su tabla
+ * `# yaml-language-server: $schema=...<SCHEMA_VERSION>.schema.json` no esta en su tabla
  * empotrada. Solo en ese caso exacto reintenta con `--ignore-warnings`, que
  * mantiene activa la validacion estricta de errores (`ThrowOnWarning = false`).
  */
@@ -675,7 +676,7 @@ if (isMain) {
       const val = validateWingetManifest(manifest.manifestDir, { verbose: opts.verbose });
       if (val.stdout.trim()) console.log(val.stdout.trim());
       if (val.usedIgnoreWarnings) {
-        console.log('Aviso: winget local antiguo solo emitio aviso de URL de esquema 1.12.0; validacion completa verificada con --ignore-warnings.');
+        console.log(`Aviso: winget local antiguo solo emitio aviso de URL de esquema ${SCHEMA_VERSION}; validacion completa verificada con --ignore-warnings.`);
       }
     }
     if (opts.submit) {

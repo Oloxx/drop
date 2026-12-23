@@ -23,8 +23,8 @@ jobs:
     name: Tests y coherencia de version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -75,7 +75,7 @@ jobs:
             runner: macos-latest      # Apple Silicon
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_target }}
@@ -97,7 +97,7 @@ jobs:
           "dist/${NAME}" --help > /dev/null
           tar -czf "dist/${NAME}.tar.gz" -C dist "${NAME}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.target }}
           path: dist/drop-v*.tar.gz
@@ -121,7 +121,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -143,7 +143,7 @@ jobs:
           "dist/${NAME}" --help > /dev/null
           tar -czf "dist/${NAME}.tar.gz" -C dist "${NAME}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.target }}
           path: dist/drop-v*.tar.gz
@@ -155,7 +155,7 @@ jobs:
     needs: verificar
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -172,7 +172,7 @@ jobs:
           & "dist/$name" --version
           & "dist/$name" --help | Out-Null
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-windows
           path: dist/drop-v*-windows-x64.exe
@@ -186,15 +186,15 @@ jobs:
     steps:
       # El repositorio hace falta aqui para firmar: el firmador y la clave
       # publica contra la que se comprueba salen del propio codigo.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: repo
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artefactos
           merge-multiple: true
@@ -266,8 +266,8 @@ jobs:
     needs: publicar
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -279,7 +279,7 @@ jobs:
           node scripts/winget.mjs "$env:GITHUB_REF_NAME" --out winget-dist --validate --verbose
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: winget-manifest
           path: winget-dist/manifests

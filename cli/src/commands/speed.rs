@@ -315,7 +315,7 @@ pub async fn run_speed_host(options: Options) -> i32 {
             r = run_speed_test(&mut ch, true, duration_sec) => r,
             _ = tokio::signal::ctrl_c() => Err("Cancelado por el usuario".to_string()),
         };
-        ch.close();
+        ch.close_gracefully().await;
         if let Err(e) = res {
             eprintln!("\n  {RED}Error en prueba de velocidad: {e}{RESET}\n");
             1
@@ -374,7 +374,7 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
                         .is_ok()
                 {
                     let res = run_speed_test(&mut ch, false, duration_sec).await;
-                    ch.close();
+                    ch.close_gracefully().await;
                     return if res.is_ok() { 0 } else { 1 };
                 }
                 ch.close();
@@ -480,7 +480,7 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
                 return 1;
             }
             let res = run_speed_test(&mut ch, false, duration_sec).await;
-            ch.close();
+            ch.close_gracefully().await;
             return if res.is_ok() { 0 } else { 1 };
         }
     }
@@ -564,7 +564,7 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
         r = run_speed_test(&mut ch, false, duration_sec) => r,
         _ = tokio::signal::ctrl_c() => Err("Cancelado".to_string()),
     };
-    ch.close();
+    ch.close_gracefully().await;
     if let Err(e) = res {
         eprintln!("\n  {RED}Error en prueba Relay: {e}{RESET}\n");
         1

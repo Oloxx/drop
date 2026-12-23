@@ -345,15 +345,25 @@ impl SpeedChannel {
             while let Some(ev) = ws_events.recv().await {
                 match ev {
                     WsEvent::Closed => break,
-                    WsEvent::Json(msg) => {
-                        if msg.get("t").and_then(|v| v.as_str()) == Some("signal")
-                            && msg.get("from").and_then(|v| v.as_u64()) == expected_from
-                            && let Some(data) = msg.get("data")
-                            && ctrl_tx.send(data.clone()).is_err()
+                    WsEvent::Json(msg) => match msg.get("t").and_then(|v| v.as_str()) {
+                        Some("host-left") if !is_host => break,
+                        Some("guest-left")
+                            if is_host
+                                && msg.get("guestId").and_then(|v| v.as_u64()) == guest_id =>
                         {
                             break;
                         }
-                    }
+                        Some("signal")
+                            if msg.get("from").and_then(|v| v.as_u64()) == expected_from =>
+                        {
+                            if let Some(data) = msg.get("data")
+                                && ctrl_tx.send(data.clone()).is_err()
+                            {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    },
                     WsEvent::Binary(bin) => {
                         if let Some((rate, total, elapsed, dur)) = rx_rd.record_chunk(bin.len()) {
                             render_speed_bar("inbound", elapsed, dur, rate, total);
@@ -457,6 +467,23 @@ impl SpeedChannel {
         }
         if let TransportWriter::Relay { ws_sender, .. } = &self.writer {
             ws_sender.close();
+        }
+    }
+
+    pub async fn close_gracefully(&mut self) {
+        self.drain().await;
+        self.closed.store(true, Ordering::SeqCst);
+        if let Some(h) = self.reader_task.take() {
+            h.abort();
+        }
+        match &self.writer {
+            TransportWriter::Tcp { write_half, .. } => {
+                let mut wr = write_half.lock().await;
+                let _ = wr.shutdown().await;
+            }
+            TransportWriter::Relay { ws_sender, .. } => {
+                ws_sender.close_and_wait().await;
+            }
         }
     }
 
@@ -673,6 +700,7 @@ pub async fn run_speed_test(
 
         sleep(Duration::from_millis(50)).await;
         channel.send_control(&json!({ "k": "finished" })).await?;
+        channel.drain().await;
     } else {
         // Guest espera pings/rtt hasta incoming h2g
         channel
