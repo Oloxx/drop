@@ -11,6 +11,19 @@ Las notas de cada release, con los binarios, están en
 
 ## [Sin publicar]
 
+## [0.16.0] — 2026-12-23
+
+Compatible con la v0.15.x (protocolo 5 sin cambios).
+
+### Añadido
+- **CLI bilingüe con inglés por defecto y español configurable (EN/ES):** nuevo módulo [`cli/src/i18n.rs`](cli/src/i18n.rs) con inglés (`en`) como idioma por defecto en todos los comandos, errores, ayuda, barra de progreso y autocompletados de shell; seleccionable en español (`es`) mediante `drop config set lang es`, la variable de entorno `DROP_LANG=es` o el flag global `--lang <en|es>` (con precedencia `--lang > DROP_LANG > config.json > en`).
+
+### Cambiado
+- **Instaladores y servidor Node.js en inglés por defecto:** traducidos a inglés los scripts de instalación ([`public/install.sh`](public/install.sh), [`public/install.ps1`](public/install.ps1), [`public/install.cmd`](public/install.cmd), [`scripts/install.ps1`](scripts/install.ps1)) y los logs de consola de [`server/index.js`](server/index.js).
+
+### Corregido
+- **Instalador POSIX y estabilidad en CI/macOS/WinGet:** [`public/install.sh`](public/install.sh) deja de reflejar `TAG` no validado en `stderr`; `freePort` usa `PORT=0` en wildcard para evitar `EADDRINUSE` en macOS; [`cli/src/speed.rs`](cli/src/speed.rs) vacía el cierre en modo relay; [`scripts/winget.mjs`](scripts/winget.mjs) añade `PrivacyUrl` para el esquema WinGet 1.28.0 y los workflows actualizan acciones a Node 24.
+
 ## [0.15.1] — 2026-12-20
 
 Compatible con la v0.15.0 (protocolo 5 sin cambios). Release de endurecimiento de seguridad tras auditoría integral.
