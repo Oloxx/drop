@@ -73,7 +73,7 @@ export async function startServer(env = {}) {
       10_000,
     );
     const check = () => {
-      const match = output.match(/Drop escuchando en http:\/\/localhost:(\d+)/);
+      const match = output.match(/Drop listening on http:\/\/localhost:(\d+)/);
       if (match) { clearTimeout(timer); resolve(Number(match[1])); }
     };
     proc.stdout.on('data', check);
@@ -231,6 +231,7 @@ export function spawnCli(args, extraEnv = {}) {
   const baseEnv = {
     ...process.env,
     DROP_NO_UPNP: '1',
+    DROP_LANG: '',
     ...(hasConfigEnv ? {} : { DROP_NO_CONFIG: '1' }),
     ...extraEnv,
   };

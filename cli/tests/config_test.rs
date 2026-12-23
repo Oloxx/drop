@@ -31,6 +31,10 @@ fn save_load_delete_round_trip_and_unknown_keys() {
 
     let mut cfg = Config::default();
     assert_eq!(
+        cfg.set_value("lang", "es").unwrap(),
+        SetOutcome::Set("es".to_string())
+    );
+    assert_eq!(
         cfg.set_value("server", "https://mi-drop.example/").unwrap(),
         SetOutcome::Set("https://mi-drop.example".to_string())
     );
@@ -67,6 +71,7 @@ fn save_load_delete_round_trip_and_unknown_keys() {
 
     let loaded = load_config_from(&path).unwrap().expect("config loaded");
     assert_eq!(loaded.version, Some(CONFIG_SCHEMA_VERSION));
+    assert_eq!(loaded.lang.as_deref(), Some("es"));
     assert_eq!(loaded.server.as_deref(), Some("https://mi-drop.example"));
     assert_eq!(loaded.out.as_deref(), Some("~/Downloads"));
     assert_eq!(loaded.once, Some(true));
@@ -111,6 +116,7 @@ fn validation_aliases_and_clear_sentinels() {
     assert_eq!(normalize_key("desconocida"), None);
 
     // Validacion de errores
+    assert!(cfg.set_value("lang", "fr").is_err());
     assert!(cfg.set_value("server", "ftp://mal.example").is_err());
     assert!(cfg.set_value("server", "no-es-url").is_err());
     assert!(cfg.set_value("limit", "rapido").is_err());
@@ -124,6 +130,12 @@ fn validation_aliases_and_clear_sentinels() {
     assert!(cfg.set_value("no_existe", "1").is_err());
 
     // Sentinels de limpieza
+    cfg.set_value("lang", "es").unwrap();
+    assert_eq!(cfg.lang.as_deref(), Some("es"));
+    assert_eq!(cfg.set_value("lang", "English").unwrap(), SetOutcome::Set("en".to_string()));
+    assert_eq!(cfg.set_value("lang", "-").unwrap(), SetOutcome::Cleared);
+    assert_eq!(cfg.lang, None);
+
     cfg.set_value("limit", "5M").unwrap();
     assert_eq!(cfg.set_value("limit", "0").unwrap(), SetOutcome::Cleared);
     assert_eq!(cfg.limit, None);
@@ -173,6 +185,7 @@ fn toggle_bool_respects_defaults() {
 #[test]
 fn options_from_config_applies_fields_and_ignores_invalid_values() {
     let cfg = Config {
+        lang: Some("es".to_string()),
         server: Some("http://127.0.0.1:4444".to_string()),
         relay: Some(true),
         limit: Some("2M".to_string()),

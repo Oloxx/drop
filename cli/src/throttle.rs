@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 use tokio::time::{Duration, Instant, sleep};
 
+use crate::i18n::is_es;
+
 /// `--limit 10M` -> bytes por segundo. K/M/G en base 1024, sin sufijo son bytes.
 pub fn parse_rate(text: &str) -> Result<u64, String> {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -12,14 +14,17 @@ pub fn parse_rate(text: &str) -> Result<u64, String> {
         Regex::new(r"(?i)^(\d+(?:\.\d+)?)\s*([kmg])?(?:b|ib|b/s)?$").expect("regex rate")
     });
     let trimmed = text.trim();
-    let Some(caps) = re.captures(trimmed) else {
-        return Err(format!(
-            "Límite no válido: \"{text}\". Ejemplos: 500K, 10M, 1.5G (bytes por segundo)."
-        ));
+    let invalid = || {
+        if is_es() {
+            format!("Límite no válido: \"{text}\". Ejemplos: 500K, 10M, 1.5G (bytes por segundo).")
+        } else {
+            format!("Invalid rate limit: \"{text}\". Examples: 500K, 10M, 1.5G (bytes per second).")
+        }
     };
-    let num: f64 = caps[1]
-        .parse()
-        .map_err(|_| format!("Límite no válido: \"{text}\". Ejemplos: 500K, 10M, 1.5G (bytes por segundo)."))?;
+    let Some(caps) = re.captures(trimmed) else {
+        return Err(invalid());
+    };
+    let num: f64 = caps[1].parse().map_err(|_| invalid())?;
     let factor: f64 = match caps.get(2).map(|m| m.as_str().to_ascii_lowercase()).as_deref() {
         Some("k") => 1024.0,
         Some("m") => (1024u64.pow(2)) as f64,
@@ -28,7 +33,11 @@ pub fn parse_rate(text: &str) -> Result<u64, String> {
     };
     let rate = (num * factor).round();
     if !rate.is_finite() || rate <= 0.0 {
-        return Err(format!("El límite tiene que ser mayor que cero: \"{text}\"."));
+        return Err(if is_es() {
+            format!("El límite tiene que ser mayor que cero: \"{text}\".")
+        } else {
+            format!("Rate limit must be greater than zero: \"{text}\".")
+        });
     }
     Ok(rate as u64)
 }

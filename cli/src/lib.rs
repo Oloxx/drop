@@ -4,6 +4,7 @@ pub mod completion;
 pub mod config;
 pub mod crypto;
 pub mod discovery;
+pub mod i18n;
 pub mod listen;
 pub mod mdns;
 pub mod minisign;

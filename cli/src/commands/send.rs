@@ -23,6 +23,7 @@ use crate::cli::Options;
 use crate::commands::make_peer_gate;
 use crate::crypto::{derive_key, sas_from_key, seal_frame, unseal_frame, verify_proof};
 use crate::discovery::{Broadcaster, get_candidate_ips, start_broadcasting};
+use crate::i18n::{is_es, t};
 use crate::listen::listen_any_family;
 use crate::shared::codes::{new_code, random_room_id};
 use crate::shared::protocol::{FileEntry, PROTOCOL_VERSION, picked_files};
@@ -80,7 +81,11 @@ fn read_clipboard() -> Result<String, String> {
         }
     }
 
-    Err("No se pudo leer texto del portapapeles (o está vacío).".to_string())
+    Err(t(
+        "Could not read text from clipboard (or clipboard is empty).",
+        "No se pudo leer texto del portapapeles (o está vacío).",
+    )
+    .to_string())
 }
 
 fn build_inline_item(content: &str, name: &str) -> SendItem {
@@ -110,9 +115,21 @@ fn walk_folder(
     items: &mut Vec<SendItem>,
 ) -> Result<(), String> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| format!("No se pudo leer la carpeta {}: {e}", dir.display()))?
+        .map_err(|e| {
+            if is_es() {
+                format!("No se pudo leer la carpeta {}: {e}", dir.display())
+            } else {
+                format!("Could not read folder {}: {e}", dir.display())
+            }
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Error leyendo entrada de {}: {e}", dir.display()))?;
+        .map_err(|e| {
+            if is_es() {
+                format!("Error leyendo entrada de {}: {e}", dir.display())
+            } else {
+                format!("Error reading entry in {}: {e}", dir.display())
+            }
+        })?;
 
     entries.sort_by_key(|e| e.file_name());
 
@@ -184,14 +201,24 @@ impl SenderState {
         let rem = self.in_flight.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
         if self.from_stdin {
             println!(
-                "\n  {GREEN}✔ El flujo de stdin ya está entregado. Cerrando el canal.{RESET}\n"
+                "\n  {GREEN}✔ {}{RESET}\n",
+                t(
+                    "stdin stream has been delivered. Closing channel.",
+                    "El flujo de stdin ya está entregado. Cerrando el canal.",
+                )
             );
             self.closed.store(true, Ordering::SeqCst);
             self.shutdown_notify.notify_waiters();
             return;
         }
         if self.once {
-            println!("\n  {GREEN}✔ Entrega única completada. Cerrando el canal.{RESET}\n");
+            println!(
+                "\n  {GREEN}✔ {}{RESET}\n",
+                t(
+                    "Single delivery completed. Closing channel.",
+                    "Entrega única completada. Cerrando el canal.",
+                )
+            );
             self.closed.store(true, Ordering::SeqCst);
             self.shutdown_notify.notify_waiters();
             return;
@@ -206,7 +233,11 @@ impl SenderState {
         let rem = self.in_flight.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
         if self.from_stdin && had_started_stdin && self.delivered.load(Ordering::SeqCst) == 0 {
             eprintln!(
-                "\n  {RED}✖ El flujo de stdin fue consumido a medias por una transferencia fallida; no se puede reenviar a otro receptor.{RESET}\n"
+                "\n  {RED}✖ {}{RESET}\n",
+                t(
+                    "The stdin stream was partially consumed by a failed transfer and cannot be re-sent to another receiver.",
+                    "El flujo de stdin fue consumido a medias por una transferencia fallida; no se puede reenviar a otro receptor.",
+                )
             );
             self.stdin_failed.store(true, Ordering::SeqCst);
             self.closed.store(true, Ordering::SeqCst);
@@ -266,7 +297,8 @@ async fn stream_to_web_guest(params: WebGuestStreamParams) -> Result<TransferSta
         stream_state,
         sender_state,
     } = params;
-    let guest_u32 = u32::try_from(guest_id).map_err(|_| "guestId fuera de rango".to_string())?;
+    let guest_u32 = u32::try_from(guest_id)
+        .map_err(|_| t("guestId out of range", "guestId fuera de rango").to_string())?;
     let selected_entries: Vec<FileEntry> = selected_indices
         .iter()
         .map(|&idx| items[idx].entry.clone())
@@ -292,7 +324,7 @@ async fn stream_to_web_guest(params: WebGuestStreamParams) -> Result<TransferSta
                 .lock()
                 .await
                 .clone()
-                .unwrap_or_else(|| "Transferencia cancelada".to_string()));
+                .unwrap_or_else(|| t("Transfer cancelled", "Transferencia cancelada").to_string()));
         }
 
         let item = &items[idx];
@@ -307,10 +339,17 @@ async fn stream_to_web_guest(params: WebGuestStreamParams) -> Result<TransferSta
             resumed_bytes += offset;
             sent_total += offset;
             let label = item.entry.path.as_deref().unwrap_or(&item.entry.name);
-            println!(
-                "  {DIM}El receptor ya tiene {} de {label}: se reanuda desde ahí.{RESET}",
-                fmt_bytes(offset)
-            );
+            if is_es() {
+                println!(
+                    "  {DIM}El receptor ya tiene {} de {label}: se reanuda desde ahí.{RESET}",
+                    fmt_bytes(offset)
+                );
+            } else {
+                println!(
+                    "  {DIM}Receiver already has {} of {label}: resuming from there.{RESET}",
+                    fmt_bytes(offset)
+                );
+            }
         }
 
         let mut start_msg = json!({
@@ -330,10 +369,13 @@ async fn stream_to_web_guest(params: WebGuestStreamParams) -> Result<TransferSta
             let mut stdin = tokio::io::stdin();
             loop {
                 wait_relay_window(sent_total, &stream_state, &sender_state).await?;
-                let n = stdin
-                    .read(&mut buf)
-                    .await
-                    .map_err(|e| format!("Error leyendo stdin: {e}"))?;
+                let n = stdin.read(&mut buf).await.map_err(|e| {
+                    if is_es() {
+                        format!("Error leyendo stdin: {e}")
+                    } else {
+                        format!("Error reading stdin: {e}")
+                    }
+                })?;
                 if n == 0 {
                     break;
                 }
@@ -370,20 +412,33 @@ async fn stream_to_web_guest(params: WebGuestStreamParams) -> Result<TransferSta
                 );
             }
         } else if let Some(fs_path) = &item.fs_path {
-            let mut f = File::open(fs_path)
-                .await
-                .map_err(|e| format!("No se pudo abrir archivo: {e}"))?;
+            let mut f = File::open(fs_path).await.map_err(|e| {
+                if is_es() {
+                    format!("No se pudo abrir archivo: {e}")
+                } else {
+                    format!("Could not open file: {e}")
+                }
+            })?;
             if offset > 0 {
                 f.seek(std::io::SeekFrom::Start(offset))
                     .await
-                    .map_err(|e| format!("Error buscando offset: {e}"))?;
+                    .map_err(|e| {
+                        if is_es() {
+                            format!("Error buscando offset: {e}")
+                        } else {
+                            format!("Error seeking offset: {e}")
+                        }
+                    })?;
             }
             loop {
                 wait_relay_window(sent_total, &stream_state, &sender_state).await?;
-                let n = f
-                    .read(&mut buf)
-                    .await
-                    .map_err(|e| format!("Error leyendo archivo: {e}"))?;
+                let n = f.read(&mut buf).await.map_err(|e| {
+                    if is_es() {
+                        format!("Error leyendo archivo: {e}")
+                    } else {
+                        format!("Error reading file: {e}")
+                    }
+                })?;
                 if n == 0 {
                     break;
                 }
@@ -424,11 +479,21 @@ async fn stream_to_web_guest(params: WebGuestStreamParams) -> Result<TransferSta
                 .lock()
                 .await
                 .clone()
-                .unwrap_or_else(|| "El receptor cerró antes de confirmar".to_string()));
+                .unwrap_or_else(|| {
+                    t(
+                        "Receiver closed before confirming",
+                        "El receptor cerró antes de confirmar",
+                    )
+                    .to_string()
+                }));
         }
         let idle = now_epoch_ms().saturating_sub(stream_state.last_progress_ms.load(Ordering::SeqCst));
         if idle > RELAY_IDLE_TIMEOUT_MS {
-            return Err("Tiempo de espera agotado esperando confirmación final del receptor".to_string());
+            return Err(t(
+                "Timed out waiting for final confirmation from receiver",
+                "Tiempo de espera agotado esperando confirmación final del receptor",
+            )
+            .to_string());
         }
         tokio::select! {
             _ = stream_state.notify.notified() => {},
@@ -463,7 +528,13 @@ async fn wait_relay_window(
                 .lock()
                 .await
                 .clone()
-                .unwrap_or_else(|| "Transferencia interrumpida por el receptor".to_string()));
+                .unwrap_or_else(|| {
+                    t(
+                        "Transfer interrupted by receiver",
+                        "Transferencia interrumpida por el receptor",
+                    )
+                    .to_string()
+                }));
         }
         let acked = stream_state.acked.load(Ordering::SeqCst);
         if sent_total.saturating_sub(acked) <= RELAY_MAX_IN_FLIGHT {
@@ -472,7 +543,11 @@ async fn wait_relay_window(
         let idle =
             now_epoch_ms().saturating_sub(stream_state.last_progress_ms.load(Ordering::SeqCst));
         if idle > RELAY_IDLE_TIMEOUT_MS {
-            return Err("Receptor estancado (sin acuses durante 60 s)".to_string());
+            return Err(t(
+                "Receiver stalled (no acknowledgements for 60 s)",
+                "Receptor estancado (sin acuses durante 60 s)",
+            )
+            .to_string());
         }
         tokio::select! {
             _ = stream_state.notify.notified() => {},
@@ -484,22 +559,44 @@ async fn wait_relay_window(
 pub async fn run_send(args: &[String], options: Options) -> i32 {
     let has_stdin = args.iter().any(|a| a == "-");
     if has_stdin && args.len() > 1 {
-        eprintln!("\n  {RED}Error: - (stdin) no se puede combinar con otros archivos.{RESET}\n");
+        eprintln!(
+            "\n  {RED}{}{RESET}\n",
+            t(
+                "Error: - (stdin) cannot be combined with other files.",
+                "Error: - (stdin) no se puede combinar con otros archivos.",
+            )
+        );
         return 1;
     }
     if options.text.is_some() && options.clipboard {
-        eprintln!("\n  {RED}Error: no se puede usar --text y --clipboard a la vez.{RESET}\n");
+        eprintln!(
+            "\n  {RED}{}{RESET}\n",
+            t(
+                "Error: --text and --clipboard cannot be used together.",
+                "Error: no se puede usar --text y --clipboard a la vez.",
+            )
+        );
         return 1;
     }
     if (options.text.is_some() || options.clipboard) && !args.is_empty() {
-        eprintln!("\n  {RED}Error: no se puede combinar --text/--clipboard con archivos.{RESET}\n");
+        eprintln!(
+            "\n  {RED}{}{RESET}\n",
+            t(
+                "Error: --text/--clipboard cannot be combined with files.",
+                "Error: no se puede combinar --text/--clipboard con archivos.",
+            )
+        );
         return 1;
     }
 
     let is_inline = has_stdin || options.text.is_some() || options.clipboard;
     if options.name.is_some() && !is_inline {
         eprintln!(
-            "\n  {RED}Error: --name solo tiene sentido con -, --text o --clipboard.{RESET}\n"
+            "\n  {RED}{}{RESET}\n",
+            t(
+                "Error: --name is only valid with -, --text, or --clipboard.",
+                "Error: --name solo tiene sentido con -, --text o --clipboard.",
+            )
         );
         return 1;
     }
@@ -510,7 +607,11 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
     if has_stdin {
         if std::io::stdin().is_terminal() {
             eprintln!(
-                "\n  {YELLOW}Aviso: estás enviando stdin desde una terminal interactiva (usa Ctrl+D / Ctrl+Z para EOF).{RESET}"
+                "\n  {YELLOW}{}{RESET}",
+                t(
+                    "Warning: sending stdin from an interactive terminal (use Ctrl+D / Ctrl+Z for EOF).",
+                    "Aviso: estás enviando stdin desde una terminal interactiva (usa Ctrl+D / Ctrl+Z para EOF).",
+                )
             );
         }
         let name = options
@@ -548,7 +649,11 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
             let meta = match std::fs::metadata(&p) {
                 Ok(m) => m,
                 Err(_) => {
-                    eprintln!("\n  {RED}El archivo no existe: {raw}{RESET}\n");
+                    if is_es() {
+                        eprintln!("\n  {RED}El archivo no existe: {raw}{RESET}\n");
+                    } else {
+                        eprintln!("\n  {RED}File does not exist: {raw}{RESET}\n");
+                    }
                     return 1;
                 }
             };
@@ -557,7 +662,7 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "carpeta".to_string());
+                    .unwrap_or_else(|| t("folder", "carpeta").to_string());
                 folder_count += 1;
                 if let Err(e) = walk_folder(&p, &top_name, &mut items) {
                     eprintln!("\n  {RED}{e}{RESET}\n");
@@ -583,7 +688,10 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
     }
 
     if items.is_empty() {
-        eprintln!("\n  {RED}No hay ningún archivo para enviar.{RESET}\n");
+        eprintln!(
+            "\n  {RED}{}{RESET}\n",
+            t("No files to send.", "No hay ningún archivo para enviar.")
+        );
         return 1;
     }
 
@@ -597,51 +705,89 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
     let tcp_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
 
     println!("\n{BOLD}================================================================{RESET}");
-    println!("  {CYAN}drop send{RESET} — {BOLD}Envío P2P Cifrado Extremo a Extremo{RESET}");
+    println!(
+        "  {CYAN}drop send{RESET} — {BOLD}{}{RESET}",
+        t(
+            "End-to-End Encrypted P2P Send",
+            "Envío P2P Cifrado Extremo a Extremo",
+        )
+    );
     println!("{BOLD}================================================================{RESET}\n");
 
     let entries: Vec<FileEntry> = items.iter().map(|it| it.entry.clone()).collect();
+    let ready_lbl = t("Ready to send:", "Listo para enviar:");
     if has_stdin {
         println!(
-            "  {GREEN}✔ Listo para enviar:{RESET} {} {DIM}· tamaño desconocido (stdin){RESET}",
-            items[0].entry.name
+            "  {GREEN}✔ {ready_lbl}{RESET} {} {DIM}· {}{RESET}",
+            items[0].entry.name,
+            t("unknown size (stdin)", "tamaño desconocido (stdin)")
         );
     } else if folder_count > 0 {
         let sum = total_of(&entries).unwrap_or(0);
-        println!(
-            "  {GREEN}✔ Listo para enviar:{RESET} {} archivo(s) en {folder_count} carpeta(s) {DIM}({}){RESET}",
-            items.len(),
-            fmt_bytes(sum)
-        );
+        if is_es() {
+            println!(
+                "  {GREEN}✔ {ready_lbl}{RESET} {} archivo(s) en {folder_count} carpeta(s) {DIM}({}){RESET}",
+                items.len(),
+                fmt_bytes(sum)
+            );
+        } else {
+            println!(
+                "  {GREEN}✔ {ready_lbl}{RESET} {} file(s) in {folder_count} folder(s) {DIM}({}){RESET}",
+                items.len(),
+                fmt_bytes(sum)
+            );
+        }
     } else if items.len() == 1 {
         let sum = items[0].entry.size.unwrap_or(0);
         println!(
-            "  {GREEN}✔ Listo para enviar:{RESET} {} {DIM}({}){RESET}",
+            "  {GREEN}✔ {ready_lbl}{RESET} {} {DIM}({}){RESET}",
             items[0].entry.name,
             fmt_bytes(sum)
         );
     } else {
         let sum = total_of(&entries).unwrap_or(0);
-        println!(
-            "  {GREEN}✔ Listo para enviar:{RESET} {} archivos {DIM}({}){RESET}",
-            items.len(),
-            fmt_bytes(sum)
-        );
+        if is_es() {
+            println!(
+                "  {GREEN}✔ {ready_lbl}{RESET} {} archivos {DIM}({}){RESET}",
+                items.len(),
+                fmt_bytes(sum)
+            );
+        } else {
+            println!(
+                "  {GREEN}✔ {ready_lbl}{RESET} {} files {DIM}({}){RESET}",
+                items.len(),
+                fmt_bytes(sum)
+            );
+        }
     }
     if options.limit > 0 {
         println!(
-            "  {DIM}Límite de subida:{RESET} {}",
+            "  {DIM}{}:{RESET} {}",
+            t("Upload limit", "Límite de subida"),
             fmt_speed(options.limit as f64)
         );
     }
     if let Some(exp) = options.expire_ms {
-        println!(
-            "  {DIM}El canal caduca en {}{RESET}",
-            fmt_duration(exp as f64 / 1000.0)
-        );
+        if is_es() {
+            println!(
+                "  {DIM}El canal caduca en {}{RESET}",
+                fmt_duration(exp as f64 / 1000.0)
+            );
+        } else {
+            println!(
+                "  {DIM}Channel expires in {}{RESET}",
+                fmt_duration(exp as f64 / 1000.0)
+            );
+        }
     }
     if options.once {
-        println!("  {DIM}El canal se cierra tras la primera descarga (--once).{RESET}");
+        println!(
+            "  {DIM}{}{RESET}",
+            t(
+                "Channel will close after the first download (--once).",
+                "El canal se cierra tras la primera descarga (--once).",
+            )
+        );
     }
 
     // UPnP y STUN en segundo plano mientras conectamos señalizacion.
@@ -668,11 +814,19 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                     let proto = m.protocol_label();
                     *res_slot.lock().await = Some(res.clone());
                     *map_slot.lock().await = Some(m);
-                    println!(
-                        "\n  {GREEN}✔ Puerto mapeado por {proto}:{RESET} {CYAN}:{}{RESET} {DIM}(WAN: {}){RESET}",
-                        res.external_port.unwrap_or(tcp_port),
-                        res.public_ip.as_deref().unwrap_or("detectada")
-                    );
+                    if is_es() {
+                        println!(
+                            "\n  {GREEN}✔ Puerto mapeado por {proto}:{RESET} {CYAN}:{}{RESET} {DIM}(WAN: {}){RESET}",
+                            res.external_port.unwrap_or(tcp_port),
+                            res.public_ip.as_deref().unwrap_or("detectada")
+                        );
+                    } else {
+                        println!(
+                            "\n  {GREEN}✔ Port mapped via {proto}:{RESET} {CYAN}:{}{RESET} {DIM}(WAN: {}){RESET}",
+                            res.external_port.unwrap_or(tcp_port),
+                            res.public_ip.as_deref().unwrap_or("detected")
+                        );
+                    }
                 }
                 MapOutcome::Failed(res) => {
                     *res_slot.lock().await = Some(res);
@@ -707,15 +861,25 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
         Ok(mut c) => match create_room(&mut c).await {
             Ok(info) => Some((c, info)),
             Err(e) => {
-                println!(
-                    "\n  {YELLOW}Aviso: {e}. Operando en modo LAN local pura.{RESET}"
-                );
+                if is_es() {
+                    println!(
+                        "\n  {YELLOW}Aviso: {e}. Operando en modo LAN local pura.{RESET}"
+                    );
+                } else {
+                    println!(
+                        "\n  {YELLOW}Warning: {e}. Operating in local LAN-only mode.{RESET}"
+                    );
+                }
                 None
             }
         },
         Err(_) => {
             println!(
-                "\n  {YELLOW}Aviso: Sin conexión con el servidor. Operando en modo LAN local pura.{RESET}"
+                "\n  {YELLOW}{}{RESET}",
+                t(
+                    "Warning: Could not reach signaling server. Operating in local LAN-only mode.",
+                    "Aviso: Sin conexión con el servidor. Operando en modo LAN local pura.",
+                )
             );
             None
         }
@@ -736,9 +900,15 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
         None
     };
 
-    println!("\n  {BOLD}Código:{RESET}              {CYAN}{BOLD}{code}{RESET}");
-    println!("  {BOLD}Huella:{RESET}              {YELLOW}{sas}{RESET}");
-    println!("  {BOLD}En el receptor:{RESET}");
+    if is_es() {
+        println!("\n  {BOLD}Código:{RESET}              {CYAN}{BOLD}{code}{RESET}");
+        println!("  {BOLD}Huella:{RESET}              {YELLOW}{sas}{RESET}");
+        println!("  {BOLD}En el receptor:{RESET}");
+    } else {
+        println!("\n  {BOLD}Code:{RESET}                {CYAN}{BOLD}{code}{RESET}");
+        println!("  {BOLD}Fingerprint:{RESET}         {YELLOW}{sas}{RESET}");
+        println!("  {BOLD}On the receiver:{RESET}");
+    }
     println!(
         "    {YELLOW}drop recv {code}{}{RESET}",
         if options.relay { " --relay" } else { "" }
@@ -746,7 +916,11 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
     if sig_client.is_some() {
         let base_url = options.server.trim_end_matches('/');
         let share_url = format!("{base_url}/#{code}");
-        println!("    {DIM}Enlace:  {share_url}{RESET}");
+        if is_es() {
+            println!("    {DIM}Enlace:  {share_url}{RESET}");
+        } else {
+            println!("    {DIM}Link:    {share_url}{RESET}");
+        }
         if !options.no_qr
             && let Ok(qr) = encode_qr(&share_url, Ecl::M)
         {
@@ -756,7 +930,13 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
             }
         }
     }
-    println!("\n  {DIM}Esperando conexiones... (Presiona Ctrl + C para salir){RESET}\n");
+    println!(
+        "\n  {DIM}{}{RESET}\n",
+        t(
+            "Waiting for connections... (Press Ctrl+C to exit)",
+            "Esperando conexiones... (Presiona Ctrl + C para salir)",
+        )
+    );
 
     let items_arc = Arc::new(items);
     let sender_state = Arc::new(SenderState {
@@ -780,12 +960,22 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                 return;
             }
             if st.in_flight.load(Ordering::SeqCst) == 0 {
-                println!("\n  {YELLOW}⏱ Canal caducado. Cerrando...{RESET}\n");
+                println!(
+                    "\n  {YELLOW}⏱ {}{RESET}\n",
+                    t(
+                        "Channel expired. Closing...",
+                        "Canal caducado. Cerrando...",
+                    )
+                );
                 st.closed.store(true, Ordering::SeqCst);
                 st.shutdown_notify.notify_waiters();
             } else {
                 println!(
-                    "\n  {YELLOW}⏱ Canal caducado: esperando a que acabe la transferencia activa...{RESET}\n"
+                    "\n  {YELLOW}⏱ {}{RESET}\n",
+                    t(
+                        "Channel expired: waiting for the active transfer to finish...",
+                        "Canal caducado: esperando a que acabe la transferencia activa...",
+                    )
                 );
                 st.expired.store(true, Ordering::SeqCst);
             }
@@ -797,7 +987,10 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
         let st = Arc::clone(&sender_state);
         tokio::spawn(async move {
             let _ = tokio::signal::ctrl_c().await;
-            println!("\n  {DIM}Cerrando canal...{RESET}");
+            println!(
+                "\n  {DIM}{}{RESET}",
+                t("Closing channel...", "Cerrando canal...")
+            );
             st.closed.store(true, Ordering::SeqCst);
             st.shutdown_notify.notify_waiters();
         });
@@ -861,10 +1054,17 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                                 render_progress_bar(sent, total, speed, 30, Some(list));
                             });
                             let resume_cb: ResumeNoticeFn = Box::new(|label, offset| {
-                                println!(
-                                    "  {DIM}El receptor ya tiene {} de {label}: se reanuda.{RESET}",
-                                    fmt_bytes(offset)
-                                );
+                                if is_es() {
+                                    println!(
+                                        "  {DIM}El receptor ya tiene {} de {label}: se reanuda.{RESET}",
+                                        fmt_bytes(offset)
+                                    );
+                                } else {
+                                    println!(
+                                        "  {DIM}Receiver already has {} of {label}: resuming.{RESET}",
+                                        fmt_bytes(offset)
+                                    );
+                                }
                             });
                             let res = attach_sender_with_stdin_claim(
                                 stream,
@@ -882,23 +1082,46 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                             match res {
                                 Ok(stats) => {
                                     render_progress_bar_complete(stats.total_bytes, stats.total_time_sec, stats.avg_speed, 30);
-                                    println!("\n  {GREEN}✔ ¡Transferencia completada con éxito!{RESET}");
+                                    println!(
+                                        "\n  {GREEN}✔ {}{RESET}",
+                                        t(
+                                            "Transfer completed successfully!",
+                                            "¡Transferencia completada con éxito!",
+                                        )
+                                    );
                                     if stats.resumed_bytes > 0 {
-                                        println!(
-                                            "  {DIM}{} ya estaban en el receptor: no se han vuelto a mandar.{RESET}",
-                                            fmt_bytes(stats.resumed_bytes)
-                                        );
+                                        if is_es() {
+                                            println!(
+                                                "  {DIM}{} ya estaban en el receptor: no se han vuelto a mandar.{RESET}",
+                                                fmt_bytes(stats.resumed_bytes)
+                                            );
+                                        } else {
+                                            println!(
+                                                "  {DIM}{} were already on the receiver: skipped.{RESET}",
+                                                fmt_bytes(stats.resumed_bytes)
+                                            );
+                                        }
                                     }
                                     st.finish_peer_ok(false);
                                     if st.accepting_peers() {
-                                        println!("  {DIM}Canal abierto para más descargas. Presiona Ctrl + C para cerrarlo.{RESET}\n");
+                                        println!(
+                                            "  {DIM}{}{RESET}\n",
+                                            t(
+                                                "Channel still open for more downloads. Press Ctrl+C to close.",
+                                                "Canal abierto para más descargas. Presiona Ctrl + C para cerrarlo.",
+                                            )
+                                        );
                                     }
                                 }
                                 Err(TransferError { code: "PROBE" | "DENIED", .. }) => {
                                     st.finish_peer_err(false);
                                 }
                                 Err(e) => {
-                                    println!("\n  {YELLOW}Receptor interrumpido: {e}{RESET}");
+                                    if is_es() {
+                                        println!("\n  {YELLOW}Receptor interrumpido: {e}{RESET}");
+                                    } else {
+                                        println!("\n  {YELLOW}Receiver interrupted: {e}{RESET}");
+                                    }
                                     st.finish_peer_err(peer_claimed.load(Ordering::SeqCst));
                                 }
                             }
@@ -1002,8 +1225,10 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                             if let Some(gs) = guest_streams.lock().await.remove(&guest_id)
                                 && !gs.completed.load(Ordering::SeqCst)
                             {
-                                *gs.cancel_reason.lock().await =
-                                    Some("El receptor se desconectó".to_string());
+                                *gs.cancel_reason.lock().await = Some(
+                                    t("Receiver disconnected", "El receptor se desconectó")
+                                        .to_string(),
+                                );
                                 gs.cancelled.store(true, Ordering::SeqCst);
                                 gs.notify.notify_waiters();
                             }
@@ -1037,9 +1262,15 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                                 };
                                 let v_opt = data.get("v").and_then(|v| v.as_u64());
                                 if v_opt != Some(PROTOCOL_VERSION as u64) {
-                                    println!(
-                                        "\n  {YELLOW}Receptor ({guest_id}) rechazado: protocolo incompatible. Pídele que ejecute drop update.{RESET}\n"
-                                    );
+                                    if is_es() {
+                                        println!(
+                                            "\n  {YELLOW}Receptor ({guest_id}) rechazado: protocolo incompatible. Pídele que ejecute drop update.{RESET}\n"
+                                        );
+                                    } else {
+                                        println!(
+                                            "\n  {YELLOW}Receiver ({guest_id}) rejected: incompatible protocol. Ask them to run drop update.{RESET}\n"
+                                        );
+                                    }
                                     let _ = ws_sender.send_signal(
                                         Some(guest_id),
                                         &json!({
@@ -1052,9 +1283,15 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                                 }
                                 let proof = data.get("proof").and_then(|v| v.as_str()).unwrap_or("");
                                 if !verify_proof(&key, &nonce, proof) {
-                                    println!(
-                                        "\n  {YELLOW}Receptor ({guest_id}) rechazado: el código no coincide.{RESET}\n"
-                                    );
+                                    if is_es() {
+                                        println!(
+                                            "\n  {YELLOW}Receptor ({guest_id}) rechazado: el código no coincide.{RESET}\n"
+                                        );
+                                    } else {
+                                        println!(
+                                            "\n  {YELLOW}Receiver ({guest_id}) rejected: code does not match.{RESET}\n"
+                                        );
+                                    }
                                     ws_sender.report_bad_guest(guest_id);
                                     continue;
                                 }
@@ -1067,11 +1304,18 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                                 let auth = Arc::clone(&authorized_guests);
                                 tokio::spawn(async move {
                                     let ok = gate(PeerInfo {
-                                        who: format!("receptor {guest_id}"),
+                                        who: if is_es() {
+                                            format!("receptor {guest_id}")
+                                        } else {
+                                            format!("receiver {guest_id}")
+                                        },
                                         address: format!("relay #{guest_id}"),
                                         sas: sas_clone,
-                                        path: "relay por servidor, cifrado extremo a extremo"
-                                            .to_string(),
+                                        path: t(
+                                            "server relay, end-to-end encrypted",
+                                            "relay por servidor, cifrado extremo a extremo",
+                                        )
+                                        .to_string(),
                                     })
                                     .await;
                                     if !ok {
@@ -1209,7 +1453,12 @@ pub async fn run_send(args: &[String], options: Options) -> i32 {
                                 let m = data
                                     .get("message")
                                     .and_then(|v| v.as_str())
-                                    .unwrap_or("El receptor canceló la transferencia.")
+                                    .unwrap_or_else(|| {
+                                        t(
+                                            "Receiver cancelled the transfer.",
+                                            "El receptor canceló la transferencia.",
+                                        )
+                                    })
                                     .to_string();
                                 if let Some(gs) = guest_streams.lock().await.get(&guest_id).cloned() {
                                     *gs.cancel_reason.lock().await = Some(m);
@@ -1256,15 +1505,29 @@ async fn spawn_relay_guest_stream(
     guest_streams: &Arc<Mutex<HashMap<u64, Arc<GuestStream>>>>,
     sender_state: &Arc<SenderState>,
 ) {
-    println!(
-        "\n  {BOLD}Receptor conectado ({guest_id}):{RESET} {CYAN}[MODO STREAMING RELAY]{RESET}\n"
-    );
-    if selected_indices.len() < items_arc.len() {
+    if is_es() {
         println!(
-            "  {DIM}Ha pedido {} de {} archivos.{RESET}",
-            selected_indices.len(),
-            items_arc.len()
+            "\n  {BOLD}Receptor conectado ({guest_id}):{RESET} {CYAN}[MODO STREAMING RELAY]{RESET}\n"
         );
+    } else {
+        println!(
+            "\n  {BOLD}Receiver connected ({guest_id}):{RESET} {CYAN}[RELAY STREAMING MODE]{RESET}\n"
+        );
+    }
+    if selected_indices.len() < items_arc.len() {
+        if is_es() {
+            println!(
+                "  {DIM}Ha pedido {} de {} archivos.{RESET}",
+                selected_indices.len(),
+                items_arc.len()
+            );
+        } else {
+            println!(
+                "  {DIM}Requested {} of {} files.{RESET}",
+                selected_indices.len(),
+                items_arc.len()
+            );
+        }
     }
 
     let gs = Arc::new(GuestStream::new());
@@ -1285,7 +1548,10 @@ async fn spawn_relay_guest_stream(
                 Some(guest_id),
                 &json!({
                     "type": "cli-error",
-                    "message": "El flujo de stdin ya está siendo entregado a otro receptor.",
+                    "message": t(
+                        "The stdin stream is already being delivered to another receiver.",
+                        "El flujo de stdin ya está siendo entregado a otro receptor.",
+                    ),
                 }),
                 &key,
             );
@@ -1328,28 +1594,53 @@ async fn spawn_relay_guest_stream(
         match res {
             Ok(stats) => {
                 render_progress_bar_complete(stats.total_bytes, stats.total_time_sec, stats.avg_speed, 30);
-                println!(
-                    "\n  {GREEN}✔ ¡Transferencia completada con éxito para el receptor ({guest_id})!{RESET}"
-                );
-                if stats.resumed_bytes > 0 {
+                if is_es() {
                     println!(
-                        "  {DIM}{} ya estaban en el receptor: no se han vuelto a mandar.{RESET}",
-                        fmt_bytes(stats.resumed_bytes)
+                        "\n  {GREEN}✔ ¡Transferencia completada con éxito para el receptor ({guest_id})!{RESET}"
                     );
+                } else {
+                    println!(
+                        "\n  {GREEN}✔ Transfer completed successfully for receiver ({guest_id})!{RESET}"
+                    );
+                }
+                if stats.resumed_bytes > 0 {
+                    if is_es() {
+                        println!(
+                            "  {DIM}{} ya estaban en el receptor: no se han vuelto a mandar.{RESET}",
+                            fmt_bytes(stats.resumed_bytes)
+                        );
+                    } else {
+                        println!(
+                            "  {DIM}{} were already on the receiver: skipped.{RESET}",
+                            fmt_bytes(stats.resumed_bytes)
+                        );
+                    }
                 }
                 st.finish_peer_ok(false);
                 if st.accepting_peers() {
                     println!(
-                        "  {DIM}Canal abierto para más descargas. Presiona Ctrl + C para cerrarlo.{RESET}\n"
+                        "  {DIM}{}{RESET}\n",
+                        t(
+                            "Channel still open for more downloads. Press Ctrl+C to close.",
+                            "Canal abierto para más descargas. Presiona Ctrl + C para cerrarlo.",
+                        )
                     );
                 }
             }
             Err(e) => {
-                println!("\n\n  {YELLOW}Receptor ({guest_id}) interrumpido: {e}{RESET}");
+                if is_es() {
+                    println!("\n\n  {YELLOW}Receptor ({guest_id}) interrumpido: {e}{RESET}");
+                } else {
+                    println!("\n\n  {YELLOW}Receiver ({guest_id}) interrupted: {e}{RESET}");
+                }
                 st.finish_peer_err(had_stdin);
                 if st.accepting_peers() {
                     println!(
-                        "  {DIM}Canal abierto. Esperando nuevas conexiones... (Presiona Ctrl + C para salir){RESET}\n"
+                        "  {DIM}{}{RESET}\n",
+                        t(
+                            "Channel still open. Waiting for new connections... (Press Ctrl+C to exit)",
+                            "Canal abierto. Esperando nuevas conexiones... (Presiona Ctrl + C para salir)",
+                        )
                     );
                 }
             }

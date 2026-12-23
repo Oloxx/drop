@@ -68,13 +68,13 @@ test('TCP transfer calculates SHA-256 and verifies file integrity', { timeout: 3
 
   const sender = spawnCli(['send', f1, f2, '--server', srv.http, '--yes', '--no-qr', '--once']);
   t.after(() => sender.kill());
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
 
   const recv = spawnCli(['recv', code, '--server', srv.http, '--direct-only', '--yes', '-o', outDir]);
   t.after(() => recv.kill());
 
   assert.equal(await recv.exited, 0, recv.output());
-  assert.match(recv.output(), /verificado/);
+  assert.match(recv.output(), /verified/);
   assert.equal(sha256(fs.readFileSync(path.join(outDir, 'file1.bin'))), sha256(content1));
   assert.equal(sha256(fs.readFileSync(path.join(outDir, 'file2.bin'))), sha256(content2));
 });

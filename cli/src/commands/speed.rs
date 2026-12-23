@@ -18,8 +18,9 @@ use crate::discovery::{
     is_loopback_server_url, listen_for_lan, plain_address, probe_candidate_ips, rank_candidates,
     start_broadcasting,
 };
+use crate::i18n::{current_lang, is_es, t};
 use crate::listen::listen_any_family;
-use crate::shared::codes::{Lang, new_code, parse_code, random_room_id};
+use crate::shared::codes::{new_code, parse_code, random_room_id};
 use crate::signaling::{WsEvent, connect_signaling, create_room, join_room, translate_error};
 use crate::speed::{SpeedChannel, run_speed_test};
 use crate::stun::{StunResult, discover_public_ip, merge_offer_candidates};
@@ -30,7 +31,13 @@ pub async fn run_speed_host(options: Options) -> i32 {
     let duration_sec = options.time.max(1);
 
     println!("\n{BOLD}================================================================{RESET}");
-    println!("  {CYAN}drop speed{RESET} — {BOLD}Medidor de Velocidad de Transferencia P2P{RESET}");
+    println!(
+        "  {CYAN}drop speed{RESET} — {BOLD}{}{RESET}",
+        t(
+            "P2P Transfer Speed Test",
+            "Medidor de Velocidad de Transferencia P2P",
+        )
+    );
     println!("{BOLD}================================================================{RESET}\n");
 
     let listener = match listen_any_family(options.port) {
@@ -65,11 +72,19 @@ pub async fn run_speed_host(options: Options) -> i32 {
                     let proto = m.protocol_label();
                     *r_slot.lock().await = Some(res.clone());
                     *m_slot.lock().await = Some(m);
-                    println!(
-                        "  {GREEN}✔ Puerto mapeado por {proto} en router:{RESET} {CYAN}:{}{RESET} {DIM}(IP WAN: {}){RESET}\n",
-                        res.external_port.unwrap_or(tcp_port),
-                        res.public_ip.as_deref().unwrap_or("detectada")
-                    );
+                    if is_es() {
+                        println!(
+                            "  {GREEN}✔ Puerto mapeado por {proto} en router:{RESET} {CYAN}:{}{RESET} {DIM}(IP WAN: {}){RESET}\n",
+                            res.external_port.unwrap_or(tcp_port),
+                            res.public_ip.as_deref().unwrap_or("detectada")
+                        );
+                    } else {
+                        println!(
+                            "  {GREEN}✔ Port mapped via {proto} on router:{RESET} {CYAN}:{}{RESET} {DIM}(WAN IP: {}){RESET}\n",
+                            res.external_port.unwrap_or(tcp_port),
+                            res.public_ip.as_deref().unwrap_or("detected")
+                        );
+                    }
                 }
                 MapOutcome::Failed(res) => {
                     *r_slot.lock().await = Some(res);
@@ -99,14 +114,22 @@ pub async fn run_speed_host(options: Options) -> i32 {
             Ok(info) => Some((c, info)),
             Err(_) => {
                 println!(
-                    "  {YELLOW}Aviso: Sin conexión con el servidor. Operando en modo LAN local pura.{RESET}"
+                    "  {YELLOW}{}{RESET}",
+                    t(
+                        "Warning: Could not reach signaling server. Operating in local LAN-only mode.",
+                        "Aviso: Sin conexión con el servidor. Operando en modo LAN local pura.",
+                    )
                 );
                 None
             }
         },
         Err(_) => {
             println!(
-                "  {YELLOW}Aviso: Sin conexión con el servidor. Operando en modo LAN local pura.{RESET}"
+                "  {YELLOW}{}{RESET}",
+                t(
+                    "Warning: Could not reach signaling server. Operating in local LAN-only mode.",
+                    "Aviso: Sin conexión con el servidor. Operando en modo LAN local pura.",
+                )
             );
             None
         }
@@ -123,14 +146,29 @@ pub async fn run_speed_host(options: Options) -> i32 {
         None
     };
 
-    println!("  {GREEN}✔ Canal de prueba abierto.{RESET}");
-    println!("  {BOLD}Código:{RESET}  {CYAN}{BOLD}{code}{RESET}");
-    println!("  {BOLD}Comando en el segundo cliente:{RESET}");
+    println!(
+        "  {GREEN}✔ {}{RESET}",
+        t("Test channel opened.", "Canal de prueba abierto.")
+    );
+    println!(
+        "  {BOLD}{}:{RESET}  {CYAN}{BOLD}{code}{RESET}",
+        t("Code", "Código")
+    );
+    println!(
+        "  {BOLD}{}:{RESET}",
+        t("Command on the second client", "Comando en el segundo cliente")
+    );
     println!(
         "    {YELLOW}drop speed {code}{}{RESET}\n",
         if options.relay { " --relay" } else { "" }
     );
-    println!("  {DIM}Esperando a que el segundo cliente CLI se conecte...{RESET}\n");
+    println!(
+        "  {DIM}{}{RESET}\n",
+        t(
+            "Waiting for the second CLI client to connect...",
+            "Esperando a que el segundo cliente CLI se conecte...",
+        )
+    );
 
     let local_ips = get_candidate_ips();
     let ws_sender_opt = sig_client.as_ref().map(|(c, _)| c.sender.clone());
@@ -158,9 +196,15 @@ pub async fn run_speed_host(options: Options) -> i32 {
                 }
                 let remote = plain_address(&addr.ip().to_string()).to_string();
                 let desc = if is_local_address(&remote) {
-                    format!("Directa TCP (LAN/Loopback - {remote})")
-                } else {
+                    if is_es() {
+                        format!("Directa TCP (LAN/Loopback - {remote})")
+                    } else {
+                        format!("Direct TCP (LAN/Loopback - {remote})")
+                    }
+                } else if is_es() {
                     format!("Directa TCP (Internet/P2P - {remote})")
+                } else {
+                    format!("Direct TCP (Internet/P2P - {remote})")
                 };
                 let mut ch = SpeedChannel::from_tcp(stream, &code, true, desc.clone());
                 let expected_room = room_id.clone();
@@ -174,7 +218,10 @@ pub async fn run_speed_host(options: Options) -> i32 {
                 {
                     let _ = msg;
                     let _ = ch.send_control(&json!({ "k": "welcome" })).await;
-                    println!("  {GREEN}✔ Cliente conectado:{RESET} {desc}\n");
+                    println!(
+                        "  {GREEN}✔ {}:{RESET} {desc}\n",
+                        t("Client connected", "Cliente conectado")
+                    );
                     channel = Some(ch);
                     break;
                 } else {
@@ -282,8 +329,15 @@ pub async fn run_speed_host(options: Options) -> i32 {
                             None => h.to_string(),
                         }))
                         .unwrap_or_else(|| options.server.clone());
-                    let desc = format!("Relay por servidor ({host_label})");
-                    println!("  {CYAN}✔ Cliente conectado:{RESET} {desc}\n");
+                    let desc = if is_es() {
+                        format!("Relay por servidor ({host_label})")
+                    } else {
+                        format!("Server relay ({host_label})")
+                    };
+                    println!(
+                        "  {CYAN}✔ {}:{RESET} {desc}\n",
+                        t("Client connected", "Cliente conectado")
+                    );
                     let _ = ws_sender.send_signal(
                         Some(guest_id),
                         &json!({ "type": "cli-speed-ready" }),
@@ -313,11 +367,15 @@ pub async fn run_speed_host(options: Options) -> i32 {
         }
         let res = tokio::select! {
             r = run_speed_test(&mut ch, true, duration_sec) => r,
-            _ = tokio::signal::ctrl_c() => Err("Cancelado por el usuario".to_string()),
+            _ = tokio::signal::ctrl_c() => Err(t("Cancelled by user", "Cancelado por el usuario").to_string()),
         };
         ch.close_gracefully().await;
         if let Err(e) = res {
-            eprintln!("\n  {RED}Error en prueba de velocidad: {e}{RESET}\n");
+            if is_es() {
+                eprintln!("\n  {RED}Error en prueba de velocidad: {e}{RESET}\n");
+            } else {
+                eprintln!("\n  {RED}Speed test error: {e}{RESET}\n");
+            }
             1
         } else {
             0
@@ -333,10 +391,14 @@ pub async fn run_speed_host(options: Options) -> i32 {
 }
 
 pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
-    let parsed = match parse_code(input, Lang::Es) {
+    let parsed = match parse_code(input, current_lang()) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("\n{RED}Código inválido:{RESET} {}\n", e.message);
+            eprintln!(
+                "\n{RED}{}:{RESET} {}\n",
+                t("Invalid code", "Código inválido"),
+                e.message
+            );
             return 1;
         }
     };
@@ -345,23 +407,41 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
         || env::var_os("DROP_FORCE_RELAY").is_some_and(|v| !v.is_empty());
 
     println!("\n{BOLD}================================================================{RESET}");
-    println!("  {CYAN}drop speed{RESET} — {BOLD}Medidor de Velocidad de Transferencia P2P{RESET}");
+    println!(
+        "  {CYAN}drop speed{RESET} — {BOLD}{}{RESET}",
+        t(
+            "P2P Transfer Speed Test",
+            "Medidor de Velocidad de Transferencia P2P",
+        )
+    );
     println!("{BOLD}================================================================{RESET}\n");
     println!(
-        "  {DIM}Buscando anfitrión para el código:{RESET} {CYAN}{}{RESET}",
+        "  {DIM}{}:{RESET} {CYAN}{}{RESET}",
+        t("Looking for host with code", "Buscando anfitrión para el código"),
         parsed.code
     );
 
     if !force_relay {
         {
             let mut out = std::io::stdout().lock();
-            let _ = write!(out, "  {DIM}Explorando red local (LAN)...{RESET}");
+            let _ = write!(
+                out,
+                "  {DIM}{}{RESET}",
+                t("Scanning local network (LAN)...", "Explorando red local (LAN)...")
+            );
             let _ = out.flush();
         }
         if let Some((host, port)) = listen_for_lan(&parsed.code, 1200).await {
             print!("\r\x1b[K");
-            let desc = format!("Directa TCP (LAN - {host}:{port})");
-            println!("  {GREEN}✔ Anfitrión encontrado en red local:{RESET} {desc}\n");
+            let desc = if is_es() {
+                format!("Directa TCP (LAN - {host}:{port})")
+            } else {
+                format!("Direct TCP (LAN - {host}:{port})")
+            };
+            println!(
+                "  {GREEN}✔ {}:{RESET} {desc}\n",
+                t("Host found on local network", "Anfitrión encontrado en red local")
+            );
             if let Ok(stream) = connect_host(&host, port).await {
                 let mut ch = SpeedChannel::from_tcp(stream, &parsed.code, false, desc);
                 if ch
@@ -385,18 +465,23 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
     }
 
     println!(
-        "  {DIM}No detectado en LAN directa, conectando por servidor de señalización...{RESET}"
+        "  {DIM}{}{RESET}",
+        t(
+            "Not found on local LAN, connecting via signaling server...",
+            "No detectado en LAN directa, conectando por servidor de señalización...",
+        )
     );
 
+    let conn_err_lbl = t("Connection error", "Error de conexión");
     let mut client = match connect_signaling(&options.server).await {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("\n  {RED}Error de conexión:{RESET} {e}\n");
+            eprintln!("\n  {RED}{conn_err_lbl}:{RESET} {e}\n");
             return 1;
         }
     };
     if let Err(e) = join_room(&mut client, &parsed.room_id, None).await {
-        eprintln!("\n  {RED}Error de conexión:{RESET} {e}\n");
+        eprintln!("\n  {RED}{conn_err_lbl}:{RESET} {e}\n");
         return 1;
     }
 
@@ -405,7 +490,13 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
         loop {
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
             if rem.is_zero() {
-                eprintln!("\n  {RED}Error de conexión:{RESET} Tiempo de espera agotado esperando datos del anfitrión\n");
+                eprintln!(
+                    "\n  {RED}{conn_err_lbl}:{RESET} {}\n",
+                    t(
+                        "Timed out waiting for host data",
+                        "Tiempo de espera agotado esperando datos del anfitrión",
+                    )
+                );
                 return 1;
             }
             match timeout(rem, client.events.recv()).await {
@@ -424,7 +515,13 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
                     }
                 }
                 Ok(Some(WsEvent::Closed)) | Ok(None) | Err(_) => {
-                    eprintln!("\n  {RED}Error de conexión:{RESET} No se recibió oferta del anfitrión\n");
+                    eprintln!(
+                        "\n  {RED}{conn_err_lbl}:{RESET} {}\n",
+                        t(
+                            "Did not receive offer from host",
+                            "No se recibió oferta del anfitrión",
+                        )
+                    );
                     return 1;
                 }
                 Ok(Some(_)) => {}
@@ -452,7 +549,14 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
     if !force_relay && port > 0 && !safe_ips.is_empty() {
         {
             let mut out = std::io::stdout().lock();
-            let _ = write!(out, "  {DIM}Comprobando ruta TCP directa con el anfitrión...{RESET}");
+            let _ = write!(
+                out,
+                "  {DIM}{}{RESET}",
+                t(
+                    "Probing direct TCP route to host...",
+                    "Comprobando ruta TCP directa con el anfitrión...",
+                )
+            );
             let _ = out.flush();
         }
         let ranked = rank_candidates(&safe_ips, &get_candidate_ips());
@@ -461,11 +565,20 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
         if let Some((stream, ip)) = probe {
             client.sender.close();
             let desc = if is_local_address(&ip) {
-                format!("Directa TCP ({ip}:{port})")
-            } else {
+                if is_es() {
+                    format!("Directa TCP ({ip}:{port})")
+                } else {
+                    format!("Direct TCP ({ip}:{port})")
+                }
+            } else if is_es() {
                 format!("Directa TCP (Internet/P2P - {ip}:{port})")
+            } else {
+                format!("Direct TCP (Internet/P2P - {ip}:{port})")
             };
-            println!("  {GREEN}✔ Conectado por TCP directo:{RESET} {desc}\n");
+            println!(
+                "  {GREEN}✔ {}:{RESET} {desc}\n",
+                t("Connected via direct TCP", "Conectado por TCP directo")
+            );
             let mut ch = SpeedChannel::from_tcp(stream, &parsed.code, false, desc);
             if ch
                 .send_control(&json!({ "k": "hello", "room": parsed.room_id }))
@@ -476,7 +589,13 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
                     .await
                     .is_err()
             {
-                eprintln!("\n  {RED}Error: Timeout en handshake TCP{RESET}\n");
+                eprintln!(
+                    "\n  {RED}{}{RESET}\n",
+                    t(
+                        "Error: TCP handshake timed out",
+                        "Error: Timeout en handshake TCP",
+                    )
+                );
                 return 1;
             }
             let res = run_speed_test(&mut ch, false, duration_sec).await;
@@ -487,7 +606,13 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
 
     if options.direct_only {
         client.sender.close();
-        eprintln!("\n  {RED}Error: No fue posible establecer conexión directa TCP y se especificó --direct-only.{RESET}\n");
+        eprintln!(
+            "\n  {RED}{}{RESET}\n",
+            t(
+                "Error: Could not establish a direct TCP connection and --direct-only was specified.",
+                "Error: No fue posible establecer conexión directa TCP y se especificó --direct-only.",
+            )
+        );
         return 1;
     }
 
@@ -498,14 +623,29 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
             None => h.to_string(),
         }))
         .unwrap_or_else(|| options.server.clone());
-    let desc = format!("Relay por servidor ({host_label})");
+    let desc = if is_es() {
+        format!("Relay por servidor ({host_label})")
+    } else {
+        format!("Server relay ({host_label})")
+    };
     println!(
-        "  {CYAN}[MODO RELAY]{RESET} {DIM}Conexión directa no disponible, usando retransmisión por servidor...{RESET}\n"
+        "  {CYAN}[{}]{RESET} {DIM}{}{RESET}\n",
+        t("RELAY MODE", "MODO RELAY"),
+        t(
+            "Direct connection unavailable, using server relay...",
+            "Conexión directa no disponible, usando retransmisión por servidor...",
+        )
     );
 
     if nonce.is_empty() {
         client.sender.close();
-        eprintln!("\n  {RED}Error: el anfitrión no envió nonce de autenticación para el modo Relay.{RESET}\n");
+        eprintln!(
+            "\n  {RED}{}{RESET}\n",
+            t(
+                "Error: host did not send an authentication nonce for Relay mode.",
+                "Error: el anfitrión no envió nonce de autenticación para el modo Relay.",
+            )
+        );
         return 1;
     }
     let key = derive_key(&parsed.code);
@@ -524,7 +664,13 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
         loop {
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
             if rem.is_zero() {
-                eprintln!("\n  {RED}Timeout esperando confirmación Relay del anfitrión{RESET}\n");
+                eprintln!(
+                    "\n  {RED}{}{RESET}\n",
+                    t(
+                        "Timed out waiting for Relay confirmation from host",
+                        "Timeout esperando confirmación Relay del anfitrión",
+                    )
+                );
                 return 1;
             }
             match timeout(rem, client.events.recv()).await {
@@ -551,7 +697,13 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
                     }
                 }
                 Ok(Some(WsEvent::Closed)) | Ok(None) | Err(_) => {
-                    eprintln!("\n  {RED}Timeout esperando confirmación Relay del anfitrión{RESET}\n");
+                    eprintln!(
+                        "\n  {RED}{}{RESET}\n",
+                        t(
+                            "Timed out waiting for Relay confirmation from host",
+                            "Timeout esperando confirmación Relay del anfitrión",
+                        )
+                    );
                     return 1;
                 }
                 Ok(Some(_)) => {}
@@ -562,11 +714,15 @@ pub async fn run_speed_guest(input: &str, options: Options) -> i32 {
     let mut ch = SpeedChannel::from_relay(client.sender, client.events, None, false, desc);
     let res = tokio::select! {
         r = run_speed_test(&mut ch, false, duration_sec) => r,
-        _ = tokio::signal::ctrl_c() => Err("Cancelado".to_string()),
+        _ = tokio::signal::ctrl_c() => Err(t("Cancelled", "Cancelado").to_string()),
     };
     ch.close_gracefully().await;
     if let Err(e) = res {
-        eprintln!("\n  {RED}Error en prueba Relay: {e}{RESET}\n");
+        if is_es() {
+            eprintln!("\n  {RED}Error en prueba Relay: {e}{RESET}\n");
+        } else {
+            eprintln!("\n  {RED}Relay speed test error: {e}{RESET}\n");
+        }
         1
     } else {
         0

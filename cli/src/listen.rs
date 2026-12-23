@@ -6,6 +6,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::TcpListener;
 
+use crate::i18n::{is_es, t};
+
 #[derive(Debug)]
 pub struct ListenError {
     pub raw: io::Error,
@@ -24,15 +26,31 @@ pub fn explain_listen_error(err: &io::Error, port: u16) -> String {
     let shown = if port > 0 {
         port.to_string()
     } else {
-        "solicitado".to_string()
+        t("requested", "solicitado").to_string()
     };
     match err.kind() {
-        io::ErrorKind::AddrInUse => format!(
-            "El puerto {shown} ya está en uso: elige otro con -p o deja que drop escoja uno libre."
-        ),
-        io::ErrorKind::PermissionDenied => format!(
-            "Sin permisos para escuchar en el puerto {shown}: por debajo de 1024 hace falta root o administrador. Usa -p con un puerto por encima de 1024."
-        ),
+        io::ErrorKind::AddrInUse => {
+            if is_es() {
+                format!(
+                    "El puerto {shown} ya está en uso: elige otro con -p o deja que drop escoja uno libre."
+                )
+            } else {
+                format!(
+                    "Port {shown} is already in use: choose another with -p or let drop pick a free port."
+                )
+            }
+        }
+        io::ErrorKind::PermissionDenied => {
+            if is_es() {
+                format!(
+                    "Sin permisos para escuchar en el puerto {shown}: por debajo de 1024 hace falta root o administrador. Usa -p con un puerto por encima de 1024."
+                )
+            } else {
+                format!(
+                    "Permission denied to listen on port {shown}: ports below 1024 require root or administrator privileges. Use -p with a port above 1024."
+                )
+            }
+        }
         _ => err.to_string(),
     }
 }
@@ -106,11 +124,17 @@ pub fn listen_on_addr(host: Option<&str>, port: u16) -> Result<TcpListener, List
                 return Err(ListenError {
                     raw: io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        format!("Dirección inválida: {raw_host}"),
+                        format!("Invalid address: {raw_host}"),
                     ),
-                    message: format!(
-                        "Dirección de escucha no válida para --host: \"{raw_host}\". Usa una IP como 0.0.0.0, 127.0.0.1 o ::1."
-                    ),
+                    message: if is_es() {
+                        format!(
+                            "Dirección de escucha no válida para --host: \"{raw_host}\". Usa una IP como 0.0.0.0, 127.0.0.1 o ::1."
+                        )
+                    } else {
+                        format!(
+                            "Invalid listen address for --host: \"{raw_host}\". Use an IP such as 0.0.0.0, 127.0.0.1, or ::1."
+                        )
+                    },
                 });
             }
         }

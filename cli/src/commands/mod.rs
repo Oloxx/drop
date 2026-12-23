@@ -14,6 +14,7 @@ use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+use crate::i18n::{is_es, t};
 use crate::transfer::{PeerGateFn, PeerInfo};
 use crate::ui::{BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW};
 
@@ -79,18 +80,33 @@ pub fn make_peer_gate(yes: bool) -> PeerGateFn {
         let lock = Arc::clone(&lock);
         Box::pin(async move {
             let _guard = lock.lock().await;
-            println!(
-                "\n  {BOLD}Conexión entrante:{RESET} {CYAN}{}{RESET} {DIM}({}){RESET}",
-                info.who, info.path
-            );
-            println!(
-                "  {BOLD}Huella de la sesión:{RESET} {YELLOW}{BOLD}{}{RESET}",
-                info.sas
-            );
+            if is_es() {
+                println!(
+                    "\n  {BOLD}Conexión entrante:{RESET} {CYAN}{}{RESET} {DIM}({}){RESET}",
+                    info.who, info.path
+                );
+                println!(
+                    "  {BOLD}Huella de la sesión:{RESET} {YELLOW}{BOLD}{}{RESET}",
+                    info.sas
+                );
+            } else {
+                println!(
+                    "\n  {BOLD}Incoming connection:{RESET} {CYAN}{}{RESET} {DIM}({}){RESET}",
+                    info.who, info.path
+                );
+                println!(
+                    "  {BOLD}Session fingerprint:{RESET} {YELLOW}{BOLD}{}{RESET}",
+                    info.sas
+                );
+            }
             if yes || (!io::stdin().is_terminal() && !force_prompt) {
                 if !yes {
                     println!(
-                        "  {GREEN}✔ Sin terminal interactiva: aceptado automáticamente.{RESET}\n"
+                        "  {GREEN}✔ {}{RESET}\n",
+                        t(
+                            "Non-interactive terminal: accepted automatically.",
+                            "Sin terminal interactiva: aceptado automáticamente.",
+                        )
                     );
                 } else {
                     println!();
@@ -98,16 +114,16 @@ pub fn make_peer_gate(yes: bool) -> PeerGateFn {
                 return true;
             }
             let ok = ask_tty_confirm_with_force(
-                "  ¿Le dejas descargar? (S/n): ",
+                t("  Allow download? (Y/n): ", "  ¿Le dejas descargar? (S/n): "),
                 true,
                 false,
                 force_prompt,
             )
             .await;
             if !ok {
-                println!("  {RED}✖ Rechazado.{RESET}\n");
+                println!("  {RED}✖ {}{RESET}\n", t("Denied.", "Rechazado."));
             } else {
-                println!("  {GREEN}✔ Autorizado.{RESET}\n");
+                println!("  {GREEN}✔ {}{RESET}\n", t("Allowed.", "Autorizado."));
             }
             ok
         })
@@ -117,23 +133,36 @@ pub fn make_peer_gate(yes: bool) -> PeerGateFn {
 pub fn print_sas_and_wait_prompt(sas: &str, yes: bool, use_stderr: bool) -> impl std::future::Future<Output = bool> {
     let sas = sas.to_string();
     async move {
-        log_out(
-            use_stderr,
-            &format!(
+        let fp_line = if is_es() {
+            format!(
                 "  {BOLD}Huella de la sesión:{RESET} {YELLOW}{BOLD}{sas}{RESET} {DIM}(compruebe que coincide con el emisor){RESET}"
-            ),
-        );
+            )
+        } else {
+            format!(
+                "  {BOLD}Session fingerprint:{RESET} {YELLOW}{BOLD}{sas}{RESET} {DIM}(verify it matches the sender){RESET}"
+            )
+        };
+        log_out(use_stderr, &fp_line);
         if yes || !io::stdin().is_terminal() {
             return true;
         }
         let ok = ask_tty_confirm(
-            "  Pulsa ENTER para aceptar (o 'n' para cancelar): ",
+            t(
+                "  Press ENTER to accept (or 'n' to cancel): ",
+                "  Pulsa ENTER para aceptar (o 'n' para cancelar): ",
+            ),
             true,
             use_stderr,
         )
         .await;
         if !ok {
-            log_out(use_stderr, &format!("  {RED}Cancelado por el usuario.{RESET}\n"));
+            log_out(
+                use_stderr,
+                &format!(
+                    "  {RED}{}{RESET}\n",
+                    t("Cancelled by user.", "Cancelado por el usuario.")
+                ),
+            );
         }
         ok
     }

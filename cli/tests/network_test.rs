@@ -100,7 +100,7 @@ fn test_signaling_url_and_errors() {
         get_signaling_url("http://[::1]:8080").unwrap(),
         "ws://[::1]:8080"
     );
-    assert!(translate_error("BAD_SECRET").contains("palabras"));
+    assert!(translate_error("BAD_SECRET").contains("words"));
     assert_eq!(translate_error("CUSTOM"), "CUSTOM");
 }
 
@@ -155,7 +155,7 @@ async fn test_listen_any_family_and_errors() {
     // Segundo bind en el mismo puerto debe fallar con EADDRINUSE y mensaje legible
     let err = listen_any_family(port).unwrap_err();
     assert!(err.message.contains(&port.to_string()));
-    assert!(err.message.contains("en uso"));
+    assert!(err.message.contains("already in use"));
 
     let eacces = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "perm");
     assert!(explain_listen_error(&eacces, 80).contains("1024"));

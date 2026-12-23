@@ -11,9 +11,16 @@ use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use url::Url;
 
+use crate::i18n::{is_es, t};
+
 pub fn get_signaling_url(server_url: &str) -> Result<String, String> {
-    let url = Url::parse(server_url)
-        .map_err(|e| format!("URL de servidor invalida ({server_url}): {e}"))?;
+    let url = Url::parse(server_url).map_err(|e| {
+        if is_es() {
+            format!("URL de servidor invalida ({server_url}): {e}")
+        } else {
+            format!("Invalid server URL ({server_url}): {e}")
+        }
+    })?;
     let proto = if url.scheme().eq_ignore_ascii_case("https") {
         "wss:"
     } else {
@@ -36,15 +43,51 @@ pub fn default_server_url() -> String {
 
 pub fn translate_error(reason: &str) -> String {
     match reason {
-        "NOT_FOUND" => "Sala no encontrada: el codigo ha caducado o el emisor ha cerrado.".to_string(),
-        "RATE_LIMITED" => "Demasiados intentos fallidos desde esta IP. Espera un minuto.".to_string(),
-        "BAD_SECRET" => "El emisor ha rechazado el codigo: las palabras no coinciden.".to_string(),
-        "BURNED" => "La sala se ha cerrado tras varios intentos con codigos incorrectos.".to_string(),
-        "ROOM_FULL" => "La sala esta llena: ya tiene todos los receptores que admite.".to_string(),
-        "TOO_MANY_ROOMS" => "Demasiadas salas abiertas desde esta IP. Espera un minuto.".to_string(),
-        "EXPIRED" => "La sala ha caducado por inactividad.".to_string(),
-        "FLOOD" => "El servidor ha cortado la conexion: demasiados mensajes seguidos.".to_string(),
-        "VERSION" => "El servidor ya no admite esta version del CLI. Ejecuta `drop update`.".to_string(),
+        "NOT_FOUND" => t(
+            "Room not found: the code has expired or the sender closed the channel.",
+            "Sala no encontrada: el codigo ha caducado o el emisor ha cerrado.",
+        )
+        .to_string(),
+        "RATE_LIMITED" => t(
+            "Too many failed attempts from this IP. Wait a minute.",
+            "Demasiados intentos fallidos desde esta IP. Espera un minuto.",
+        )
+        .to_string(),
+        "BAD_SECRET" => t(
+            "The sender rejected the code: the words do not match.",
+            "El emisor ha rechazado el codigo: las palabras no coinciden.",
+        )
+        .to_string(),
+        "BURNED" => t(
+            "The room was closed after several failed code attempts.",
+            "La sala se ha cerrado tras varios intentos con codigos incorrectos.",
+        )
+        .to_string(),
+        "ROOM_FULL" => t(
+            "The room is full: it already has the maximum number of receivers.",
+            "La sala esta llena: ya tiene todos los receptores que admite.",
+        )
+        .to_string(),
+        "TOO_MANY_ROOMS" => t(
+            "Too many open rooms from this IP. Wait a minute.",
+            "Demasiadas salas abiertas desde esta IP. Espera un minuto.",
+        )
+        .to_string(),
+        "EXPIRED" => t(
+            "The room expired due to inactivity.",
+            "La sala ha caducado por inactividad.",
+        )
+        .to_string(),
+        "FLOOD" => t(
+            "The server closed the connection: too many messages in a row.",
+            "El servidor ha cortado la conexion: demasiados mensajes seguidos.",
+        )
+        .to_string(),
+        "VERSION" => t(
+            "The server no longer supports this CLI version. Run `drop update`.",
+            "El servidor ya no admite esta version del CLI. Ejecuta `drop update`.",
+        )
+        .to_string(),
         other => other.to_string(),
     }
 }
@@ -86,7 +129,11 @@ impl SignalingSender {
         if self.tx.send((Message::Text(txt.into()), len)).is_err() {
             let dec = self.queued_bytes.fetch_sub(len, Ordering::SeqCst).saturating_sub(len);
             let _ = self.queued_tx.send(dec);
-            return Err("WebSocket de señalización cerrado".to_string());
+            return Err(t(
+                "Signaling WebSocket closed",
+                "WebSocket de señalización cerrado",
+            )
+            .to_string());
         }
         Ok(())
     }
@@ -98,7 +145,11 @@ impl SignalingSender {
         if self.tx.send((Message::Binary(data.into()), len)).is_err() {
             let dec = self.queued_bytes.fetch_sub(len, Ordering::SeqCst).saturating_sub(len);
             let _ = self.queued_tx.send(dec);
-            return Err("WebSocket de señalización cerrado".to_string());
+            return Err(t(
+                "Signaling WebSocket closed",
+                "WebSocket de señalización cerrado",
+            )
+            .to_string());
         }
         Ok(())
     }
@@ -146,9 +197,13 @@ pub struct JoinedInfo {
 
 pub async fn connect_signaling(server_url: &str) -> Result<SignalingClient, String> {
     let target = get_signaling_url(server_url)?;
-    let (ws_stream, _) = connect_async(&target)
-        .await
-        .map_err(|_| format!("No se pudo conectar al servidor de señalización: {target}"))?;
+    let (ws_stream, _) = connect_async(&target).await.map_err(|_| {
+        if is_es() {
+            format!("No se pudo conectar al servidor de señalización: {target}")
+        } else {
+            format!("Could not connect to signaling server: {target}")
+        }
+    })?;
 
     let (mut sink, mut stream) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(Message, usize)>();
@@ -231,7 +286,10 @@ pub async fn create_room(client: &mut SignalingClient) -> Result<RoomInfo, Strin
                         .get("room")
                         .or_else(|| msg.get("token"))
                         .and_then(|v| v.as_str())
-                        .ok_or_else(|| "Respuesta hosted sin sala".to_string())?
+                        .ok_or_else(|| {
+                            t("Hosted response missing room", "Respuesta hosted sin sala")
+                                .to_string()
+                        })?
                         .to_string();
                     client.public_ip = public_ip.clone();
                     return Ok(RoomInfo { room_id, public_ip });
@@ -239,20 +297,31 @@ pub async fn create_room(client: &mut SignalingClient) -> Result<RoomInfo, Strin
                 Some("error") => {
                     let reason = msg.get("reason").and_then(|v| v.as_str()).unwrap_or("ERROR");
                     if reason == "NO_ROOMS" {
-                        return Err(
-                            "El servidor no tiene salas libres ahora mismo. Prueba en unos segundos."
-                                .to_string(),
-                        );
+                        return Err(t(
+                            "The server has no free rooms right now. Try again in a few seconds.",
+                            "El servidor no tiene salas libres ahora mismo. Prueba en unos segundos.",
+                        )
+                        .to_string());
                     }
                     return Err(reason.to_string());
                 }
                 _ => {}
             },
-            WsEvent::Closed => return Err("Conexión cerrada antes de crear la sala".to_string()),
+            WsEvent::Closed => {
+                return Err(t(
+                    "Connection closed before creating the room",
+                    "Conexión cerrada antes de crear la sala",
+                )
+                .to_string());
+            }
             WsEvent::Binary(_) => {}
         }
     }
-    Err("Conexión cerrada antes de crear la sala".to_string())
+    Err(t(
+        "Connection closed before creating the room",
+        "Conexión cerrada antes de crear la sala",
+    )
+    .to_string())
 }
 
 pub async fn join_room(
@@ -289,9 +358,19 @@ pub async fn join_room(
                 }
                 _ => {}
             },
-            WsEvent::Closed => return Err("Conexión cerrada antes de entrar en la sala".to_string()),
+            WsEvent::Closed => {
+                return Err(t(
+                    "Connection closed before joining the room",
+                    "Conexión cerrada antes de entrar en la sala",
+                )
+                .to_string());
+            }
             WsEvent::Binary(_) => {}
         }
     }
-    Err("Conexión cerrada antes de entrar en la sala".to_string())
+    Err(t(
+        "Connection closed before joining the room",
+        "Conexión cerrada antes de entrar en la sala",
+    )
+    .to_string())
 }

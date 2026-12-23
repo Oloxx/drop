@@ -51,9 +51,9 @@ async function transferWithLimit(where) {
   const sender = runCli(['send', src, '--server', server.http, '--relay', '--no-qr', ...(where === 'send' ? ['--limit', '3M'] : [])]);
   let receiver = null;
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
     receiver = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir, ...(where === 'recv' ? ['--limit', '3M'] : [])]);
-    await receiver.waitFor(/Huella de la sesión/, 15_000);
+    await receiver.waitFor(/Session fingerprint/, 15_000);
     const t0 = Date.now();
     const exitCode = await receiver.exited;
     const seconds = (Date.now() - t0) / 1000;
@@ -75,18 +75,18 @@ test('--limit en el emisor ajusta el caudal real', { timeout: 60_000 }, async ()
   const { seconds, sender } = await transferWithLimit('send');
   assert.ok(seconds >= 0.9, `demasiado rápido para 3 MB/s: ${seconds.toFixed(2)} s`);
   assert.ok(seconds < 8, `demasiado lento: ${seconds.toFixed(2)} s`);
-  assert.match(sender, /Límite de subida: 3\.0 MB\/s/);
+  assert.match(sender, /Upload limit: 3\.0 MB\/s/);
 });
 
 test('--limit en el receptor frena al emisor por los acuses', { timeout: 60_000 }, async () => {
   const { seconds, receiver } = await transferWithLimit('recv');
   assert.ok(seconds >= 0.9, `demasiado rápido para 3 MB/s: ${seconds.toFixed(2)} s`);
   assert.ok(seconds < 8, `demasiado lento: ${seconds.toFixed(2)} s`);
-  assert.match(receiver, /Límite de bajada: 3\.0 MB\/s/);
+  assert.match(receiver, /Download limit: 3\.0 MB\/s/);
 });
 
 test('un --limit mal escrito no abre ningún canal', async () => {
   const proc = runCli(['send', 'package.json', '--limit', 'rapido']);
   assert.equal(await proc.exited, 1);
-  assert.match(proc.output, /Límite no válido/);
+  assert.match(proc.output, /Invalid rate limit/);
 });

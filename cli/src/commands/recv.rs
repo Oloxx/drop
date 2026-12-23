@@ -19,7 +19,8 @@ use crate::discovery::{
     connect_host, filter_offer_candidates, get_candidate_ips, is_loopback_server_url,
     listen_for_lan, probe_candidate_ips, rank_candidates,
 };
-use crate::shared::codes::{Lang, parse_code};
+use crate::i18n::{current_lang, is_es, t};
+use crate::shared::codes::parse_code;
 use crate::shared::protocol::PROTOCOL_VERSION;
 use crate::signaling::{WsEvent, connect_signaling, join_room, translate_error};
 use crate::transfer::{
@@ -55,10 +56,17 @@ fn resolve_default_output_dir() -> PathBuf {
 
 fn ensure_writable_dir(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| {
-        format!(
-            "No se puede crear o acceder al directorio de destino {}: {e}",
-            dir.display()
-        )
+        if is_es() {
+            format!(
+                "No se puede crear o acceder al directorio de destino {}: {e}",
+                dir.display()
+            )
+        } else {
+            format!(
+                "Cannot create or access destination directory {}: {e}",
+                dir.display()
+            )
+        }
     })?;
     let probe = dir.join(format!(
         ".drop-write-probe-{}-{:08x}",
@@ -66,33 +74,44 @@ fn ensure_writable_dir(dir: &Path) -> Result<(), String> {
         rand::thread_rng().next_u32()
     ));
     std::fs::write(&probe, b"").map_err(|e| {
-        format!(
-            "No tienes permiso de escritura en {}: {e}",
-            dir.display()
-        )
+        if is_es() {
+            format!("No tienes permiso de escritura en {}: {e}", dir.display())
+        } else {
+            format!("No write permission in {}: {e}", dir.display())
+        }
     })?;
     let _ = std::fs::remove_file(&probe);
     Ok(())
 }
 
 fn print_nothing_selected(available: &[String], patterns: &[String], use_stderr: bool) {
-    log_out(
-        use_stderr,
-        &format!(
+    let header = if is_es() {
+        format!(
             "\n  {YELLOW}Ningún archivo coincide con --only ({}){RESET}",
             patterns.join(", ")
-        ),
-    );
+        )
+    } else {
+        format!(
+            "\n  {YELLOW}No files match --only ({}){RESET}",
+            patterns.join(", ")
+        )
+    };
+    log_out(use_stderr, &header);
     if !available.is_empty() {
-        log_out(use_stderr, &format!("  {DIM}Archivos disponibles:{RESET}"));
+        log_out(
+            use_stderr,
+            &format!("  {DIM}{}:{RESET}", t("Available files", "Archivos disponibles")),
+        );
         for item in available.iter().take(25) {
             log_out(use_stderr, &format!("    - {item}"));
         }
         if available.len() > 25 {
-            log_out(
-                use_stderr,
-                &format!("    {DIM}... y {} más{RESET}", available.len() - 25),
-            );
+            let more = if is_es() {
+                format!("    {DIM}... y {} más{RESET}", available.len() - 25)
+            } else {
+                format!("    {DIM}... and {} more{RESET}", available.len() - 25)
+            };
+            log_out(use_stderr, &more);
         }
     }
     log_out(use_stderr, "");
@@ -142,21 +161,26 @@ async fn attempt_receive(
 
     let make_resume_cb = |stderr_flag: bool| -> ResumeNoticeFn {
         Box::new(move |label, offset| {
-            log_out(
-                stderr_flag,
-                &format!(
+            let msg = if is_es() {
+                format!(
                     "\n  {DIM}Reanudando {label} desde {}{RESET}",
                     fmt_bytes(offset)
-                ),
-            );
+                )
+            } else {
+                format!("\n  {DIM}Resuming {label} from {}{RESET}", fmt_bytes(offset))
+            };
+            log_out(stderr_flag, &msg);
         })
     };
 
-    // 1. Descubierta local LAN (broadcast UDP IPv4 + multicast IPv6 + mDNS en paralelo)
+    // 1. Local LAN discovery (IPv4 UDP broadcast + IPv6 multicast + mDNS in parallel)
     if !force_relay && let Some((host, port)) = listen_for_lan(code, 1200).await {
         log_out(
             to_stdout,
-            &format!("  {GREEN}✔ Emisor encontrado en LAN:{RESET} {host}:{port}"),
+            &format!(
+                "  {GREEN}✔ {}:{RESET} {host}:{port}",
+                t("Sender found on LAN", "Emisor encontrado en LAN")
+            ),
         );
         if let Ok(Ok(stream)) = timeout(
             Duration::from_millis(2500),
@@ -190,19 +214,25 @@ async fn attempt_receive(
     let offer = wait_for_offer(&mut client.events).await?;
     if offer.v != Some(PROTOCOL_VERSION as u64) {
         client.sender.close_and_wait().await;
+        let remote_v = offer
+            .v
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "0".to_string());
         return Err(TransferError::new(
             "PROTOCOL_VERSION",
-            format!(
-                "Versión de protocolo incompatible (emisor: {}, local: {PROTOCOL_VERSION}). Ejecuta drop update.",
-                offer
-                    .v
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "0".to_string())
-            ),
+            if is_es() {
+                format!(
+                    "Versión de protocolo incompatible (emisor: {remote_v}, local: {PROTOCOL_VERSION}). Ejecuta drop update."
+                )
+            } else {
+                format!(
+                    "Incompatible protocol version (sender: {remote_v}, local: {PROTOCOL_VERSION}). Run drop update."
+                )
+            },
         ));
     }
 
-    // 3. Intentar TCP directo contra las IPs candidatas si no se fuerza Relay
+    // 3. Try direct TCP against candidate IPs unless relay is forced
     let safe_ips = filter_offer_candidates(&offer.ips, is_loopback_server_url(&options.server));
     if !force_relay && offer.port > 0 && !safe_ips.is_empty() {
         let local_ips = get_candidate_ips();
@@ -212,7 +242,8 @@ async fn attempt_receive(
             log_out(
                 to_stdout,
                 &format!(
-                    "  {GREEN}✔ Conectado por TCP directo:{RESET} {ip}:{}",
+                    "  {GREEN}✔ {}:{RESET} {ip}:{}",
+                    t("Connected via direct TCP", "Conectado por TCP directo"),
                     offer.port
                 ),
             );
@@ -235,20 +266,32 @@ async fn attempt_receive(
         client.sender.close_and_wait().await;
         return Err(TransferError::new(
             "DIRECT_ONLY",
-            "No fue posible establecer conexión directa TCP y se especificó --direct-only.",
+            t(
+                "Could not establish a direct TCP connection and --direct-only was specified.",
+                "No fue posible establecer conexión directa TCP y se especificó --direct-only.",
+            ),
         ));
     }
 
-    // 4. Fallback a Relay cifrado extremo a extremo
+    // 4. Fallback to E2EE server relay
     let is_web_host = offer.port == 0 && offer.ips.is_empty();
     let relay_note = if is_web_host {
-        "El emisor es un navegador — usando retransmisión cifrada por servidor..."
+        t(
+            "Sender is a browser — using end-to-end encrypted server relay...",
+            "El emisor es un navegador — usando retransmisión cifrada por servidor...",
+        )
     } else {
-        "Usando retransmisión cifrada por servidor..."
+        t(
+            "Using end-to-end encrypted server relay...",
+            "Usando retransmisión cifrada por servidor...",
+        )
     };
     log_out(
         to_stdout,
-        &format!("  {CYAN}[MODO RELAY POR INTERNET]{RESET} {DIM}{relay_note}{RESET}"),
+        &format!(
+            "  {CYAN}[{}]{RESET} {DIM}{relay_note}{RESET}",
+            t("INTERNET RELAY MODE", "MODO RELAY POR INTERNET")
+        ),
     );
     let proof = proof_from_key(key, &offer.nonce);
     client
@@ -280,10 +323,16 @@ async fn attempt_receive(
     if !print_sas_and_wait_prompt(sas, options.yes, to_stdout).await {
         let _ = client.sender.send_signal(
             None,
-            &json!({ "type": "cli-error", "message": "Cancelado por el receptor" }),
+            &json!({
+                "type": "cli-error",
+                "message": t("Cancelled by receiver", "Cancelado por el receptor")
+            }),
         );
         client.sender.close_and_wait().await;
-        return Err(TransferError::new("CANCELLED", "Cancelado por el usuario"));
+        return Err(TransferError::new(
+            "CANCELLED",
+            t("Cancelled by user", "Cancelado por el usuario"),
+        ));
     }
 
     reset_file_line_state();
@@ -311,7 +360,10 @@ async fn wait_for_offer(
         if now >= deadline {
             return Err(TransferError::new(
                 "TIMEOUT",
-                "Tiempo de espera agotado esperando oferta del emisor.",
+                t(
+                    "Timed out waiting for offer from sender.",
+                    "Tiempo de espera agotado esperando oferta del emisor.",
+                ),
             ));
         }
         let ev = match timeout(deadline - now, events.recv()).await {
@@ -319,20 +371,29 @@ async fn wait_for_offer(
             Ok(None) => {
                 return Err(TransferError::new(
                     "NET",
-                    "El servidor cerró la conexión esperando al emisor.",
+                    t(
+                        "Server closed connection while waiting for sender.",
+                        "El servidor cerró la conexión esperando al emisor.",
+                    ),
                 ));
             }
             Err(_) => {
                 return Err(TransferError::new(
                     "TIMEOUT",
-                    "Tiempo de espera agotado esperando oferta del emisor.",
+                    t(
+                        "Timed out waiting for offer from sender.",
+                        "Tiempo de espera agotado esperando oferta del emisor.",
+                    ),
                 ));
             }
         };
         if let WsEvent::Closed = ev {
             return Err(TransferError::new(
                 "NET",
-                "El servidor cerró la conexión esperando al emisor.",
+                t(
+                    "Server closed connection while waiting for sender.",
+                    "El servidor cerró la conexión esperando al emisor.",
+                ),
             ));
         }
         let WsEvent::Json(msg) = ev else {
@@ -356,12 +417,18 @@ async fn wait_for_offer(
                         if reason == Some("VERSION") {
                             return Err(TransferError::new(
                                 "PROTOCOL_VERSION",
-                                "Protocolo incompatible con el emisor. Ejecuta drop update.",
+                                t(
+                                    "Incompatible protocol with sender. Run drop update.",
+                                    "Protocolo incompatible con el emisor. Ejecuta drop update.",
+                                ),
                             ));
                         }
                         return Err(TransferError::new(
                             "DENIED",
-                            "El emisor rechazó la conexión.",
+                            t(
+                                "The sender rejected the connection.",
+                                "El emisor rechazó la conexión.",
+                            ),
                         ));
                     }
                     Some("cli-offer") => {
@@ -406,7 +473,10 @@ async fn wait_for_relay_manifest(
         if now >= deadline {
             return Err(TransferError::new(
                 "TIMEOUT",
-                "El emisor no respondió a la solicitud.",
+                t(
+                    "The sender did not respond to the request.",
+                    "El emisor no respondió a la solicitud.",
+                ),
             ));
         }
         let ev = match timeout(deadline - now, events.recv()).await {
@@ -414,7 +484,10 @@ async fn wait_for_relay_manifest(
             _ => {
                 return Err(TransferError::new(
                     "NET",
-                    "Conexión cerrada esperando autorización del emisor.",
+                    t(
+                        "Connection closed while waiting for sender authorization.",
+                        "Conexión cerrada esperando autorización del emisor.",
+                    ),
                 ));
             }
         };
@@ -422,7 +495,10 @@ async fn wait_for_relay_manifest(
             if matches!(ev, WsEvent::Closed) {
                 return Err(TransferError::new(
                     "NET",
-                    "Conexión cerrada esperando autorización del emisor.",
+                    t(
+                        "Connection closed while waiting for sender authorization.",
+                        "Conexión cerrada esperando autorización del emisor.",
+                    ),
                 ));
             }
             continue;
@@ -445,12 +521,18 @@ async fn wait_for_relay_manifest(
                         if reason == Some("VERSION") {
                             return Err(TransferError::new(
                                 "PROTOCOL_VERSION",
-                                "Versión de protocolo incompatible. Ejecuta drop update.",
+                                t(
+                                    "Incompatible protocol version. Run drop update.",
+                                    "Versión de protocolo incompatible. Ejecuta drop update.",
+                                ),
                             ));
                         }
                         return Err(TransferError::new(
                             "DENIED",
-                            "El emisor rechazó la transferencia.",
+                            t(
+                                "The sender rejected the transfer.",
+                                "El emisor rechazó la transferencia.",
+                            ),
                         ));
                     }
                     Some("cli-sealed") => {
@@ -460,7 +542,10 @@ async fn wait_for_relay_manifest(
                         let inner = unseal_frame(boxed, key).map_err(|_| {
                             TransferError::new(
                                 "BAD_CODE",
-                                "El código no coincide o el manifiesto fue adulterado.",
+                                t(
+                                    "Code does not match or manifest was tampered with.",
+                                    "El código no coincide o el manifiesto fue adulterado.",
+                                ),
                             )
                         })?;
                         if inner.get("type").and_then(|v| v.as_str()) == Some("cli-manifest") {
@@ -468,7 +553,10 @@ async fn wait_for_relay_manifest(
                             if remote_v != Some(PROTOCOL_VERSION as u64) {
                                 return Err(TransferError::new(
                                     "PROTOCOL_VERSION",
-                                    "Versión de protocolo del emisor incompatible.",
+                                    t(
+                                        "Sender protocol version is incompatible.",
+                                        "Versión de protocolo del emisor incompatible.",
+                                    ),
                                 ));
                             }
                             return Ok(inner.get("manifest").cloned().unwrap_or(Value::Null));
@@ -486,10 +574,14 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
     let to_stdout = options.stdout;
     set_progress_stderr(to_stdout);
 
-    let parsed = match parse_code(code_input, Lang::Es) {
+    let parsed = match parse_code(code_input, current_lang()) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("\n  {RED}Código inválido:{RESET} {}\n", e.message);
+            eprintln!(
+                "\n  {RED}{}:{RESET} {}\n",
+                t("Invalid code", "Código inválido"),
+                e.message
+            );
             return 1;
         }
     };
@@ -502,7 +594,11 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
             rand::thread_rng().next_u64()
         ));
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!("\n  {RED}No se pudo crear directorio temporal: {e}{RESET}\n");
+            if is_es() {
+                eprintln!("\n  {RED}No se pudo crear directorio temporal: {e}{RESET}\n");
+            } else {
+                eprintln!("\n  {RED}Could not create temporary directory: {e}{RESET}\n");
+            }
             return 1;
         }
         temp_stdout_dir = Some(dir.clone());
@@ -532,7 +628,13 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
     );
     log_out(
         to_stdout,
-        &format!("  {CYAN}drop recv{RESET} — {BOLD}Recepción P2P Cifrada Extremo a Extremo{RESET}"),
+        &format!(
+            "  {CYAN}drop recv{RESET} — {BOLD}{}{RESET}",
+            t(
+                "End-to-End Encrypted P2P Receive",
+                "Recepción P2P Cifrada Extremo a Extremo",
+            )
+        ),
     );
     log_out(
         to_stdout,
@@ -541,7 +643,8 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
     log_out(
         to_stdout,
         &format!(
-            "  {DIM}Buscando emisor para el código:{RESET} {CYAN}{}{RESET}",
+            "  {DIM}{}:{RESET} {CYAN}{}{RESET}",
+            t("Looking for sender with code", "Buscando emisor para el código"),
             parsed.code
         ),
     );
@@ -549,7 +652,8 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
         log_out(
             to_stdout,
             &format!(
-                "  {DIM}Límite de bajada:{RESET} {}",
+                "  {DIM}{}:{RESET} {}",
+                t("Download limit", "Límite de bajada"),
                 fmt_speed(options.limit as f64)
             ),
         );
@@ -582,7 +686,13 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
                     let mut buf = vec![0u8; 64 * 1024];
                     for rf in &stats.files {
                         let Ok(mut f) = File::open(&rf.path).await else {
-                            eprintln!("\n  {RED}Error abriendo archivo temporal recibido{RESET}\n");
+                            eprintln!(
+                                "\n  {RED}{}{RESET}\n",
+                                t(
+                                    "Error opening received temporary file",
+                                    "Error abriendo archivo temporal recibido",
+                                )
+                            );
                             break;
                         };
                         loop {
@@ -590,7 +700,13 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
                                 Ok(0) => break,
                                 Ok(n) => {
                                     if stdout.write_all(&buf[..n]).await.is_err() {
-                                        eprintln!("\n  {RED}Error escribiendo en stdout{RESET}\n");
+                                        eprintln!(
+                                            "\n  {RED}{}{RESET}\n",
+                                            t(
+                                                "Error writing to stdout",
+                                                "Error escribiendo en stdout",
+                                            )
+                                        );
                                         if let Some(d) = temp_stdout_dir.take() {
                                             let _ = std::fs::remove_dir_all(d);
                                         }
@@ -598,7 +714,15 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
                                     }
                                 }
                                 Err(e) => {
-                                    eprintln!("\n  {RED}Error leyendo archivo temporal: {e}{RESET}\n");
+                                    if is_es() {
+                                        eprintln!(
+                                            "\n  {RED}Error leyendo archivo temporal: {e}{RESET}\n"
+                                        );
+                                    } else {
+                                        eprintln!(
+                                            "\n  {RED}Error reading temporary file: {e}{RESET}\n"
+                                        );
+                                    }
                                     if let Some(d) = temp_stdout_dir.take() {
                                         let _ = std::fs::remove_dir_all(d);
                                     }
@@ -610,7 +734,8 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
                         log_out(
                             true,
                             &format!(
-                                "  {GREEN}✔{RESET} {label} {GREEN}✔ verificado{RESET} {DIM}({}){RESET}",
+                                "  {GREEN}✔{RESET} {label} {GREEN}✔ {}{RESET} {DIM}({}){RESET}",
+                                t("verified", "verificado"),
                                 fmt_bytes(rf.size)
                             ),
                         );
@@ -623,23 +748,33 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
                         log_out(
                             false,
                             &format!(
-                                "  {GREEN}✔{RESET} {label} {GREEN}✔ verificado{RESET} {DIM}({}){RESET}",
+                                "  {GREEN}✔{RESET} {label} {GREEN}✔ {}{RESET} {DIM}({}){RESET}",
+                                t("verified", "verificado"),
                                 fmt_bytes(rf.size)
                             ),
                         );
                     }
                     if stats.resumed_bytes > 0 {
-                        log_out(
-                            false,
-                            &format!(
+                        let msg = if is_es() {
+                            format!(
                                 "  {DIM}Reanudación aprovechada: {} ahorrados.{RESET}",
                                 fmt_bytes(stats.resumed_bytes)
-                            ),
-                        );
+                            )
+                        } else {
+                            format!(
+                                "  {DIM}Resume applied: {} saved.{RESET}",
+                                fmt_bytes(stats.resumed_bytes)
+                            )
+                        };
+                        log_out(false, &msg);
                     }
                     log_out(
                         false,
-                        &format!("\n  {DIM}Guardado en:{RESET} {}\n", output_dir.display()),
+                        &format!(
+                            "\n  {DIM}{}:{RESET} {}\n",
+                            t("Saved to", "Guardado en"),
+                            output_dir.display()
+                        ),
                     );
                 }
                 break 0;
@@ -653,19 +788,31 @@ pub async fn run_recv(code_input: &str, options: Options) -> i32 {
                 if err.code == "INTEGRITY_MISMATCH"
                     && !to_stdout
                     && std::io::stdin().is_terminal()
-                    && ask_tty_confirm("  ¿Quieres reintentar la descarga? [s/N]: ", false, false)
-                        .await
+                    && ask_tty_confirm(
+                        t(
+                            "  Retry download? [y/N]: ",
+                            "  ¿Quieres reintentar la descarga? [s/N]: ",
+                        ),
+                        false,
+                        false,
+                    )
+                    .await
                 {
                     continue;
                 }
                 if err.resumable {
-                    log_out(
-                        to_stdout,
-                        &format!(
+                    let msg = if is_es() {
+                        format!(
                             "  {YELLOW}Guardados {} en .part: vuelve a ejecutar el mismo comando para reanudar desde ahí.{RESET}",
                             fmt_bytes(err.part_bytes)
-                        ),
-                    );
+                        )
+                    } else {
+                        format!(
+                            "  {YELLOW}Saved {} in .part: re-run the same command to resume from there.{RESET}",
+                            fmt_bytes(err.part_bytes)
+                        )
+                    };
+                    log_out(to_stdout, &msg);
                 }
                 log_out(to_stdout, "");
                 break 1;

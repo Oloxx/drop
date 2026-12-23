@@ -49,7 +49,7 @@ test('drop config path, set, get, unset, show y reset funcionan con DROP_CONFIG 
     // show sin archivo muestra valores por defecto
     const showEmpty = runSync(['config', 'show'], { env });
     assert.equal(showEmpty.status, 0);
-    assert.match(showEmpty.stdout, /aún no creado/);
+    assert.match(showEmpty.stdout, /not created yet/);
     assert.match(showEmpty.stdout, /https:\/\/drop\.oloxx\.dev/);
 
     // set válido con alias kebab-case y normalización de URL
@@ -110,23 +110,23 @@ test('menú interactivo `drop config` permite alternar opciones, editar texto y 
   const env = { DROP_CONFIG: cfgPath, DROP_FORCE_PROMPT: '1' };
 
   try {
-    // 1. Abrir menu, activar once (6), activar no_qr (8), editar out (9) -> dlDir, salir sin guardar (q)
+    // 1. Abrir menu, activar once (7), activar no_qr (9), editar out (10) -> dlDir, salir sin guardar (q)
     const discard = runSync(['config'], {
       env,
-      input: `6\n8\n9\n${dlDir}\nq\n`,
+      input: `7\n9\n10\n${dlDir}\nq\n`,
     });
     assert.equal(discard.status, 0);
-    assert.match(discard.stdout, /Cambios descartados/);
+    assert.match(discard.stdout, /Changes discarded/);
     assert.equal(fs.existsSync(cfgPath), false);
 
-    // 2. Abrir menu, activar once (6), activar overwrite (10), editar limit (3) con intento invalido + valido, editar out (9), guardar (g)
+    // 2. Abrir menu, activar once (7), activar overwrite (11), editar limit (4) con intento invalido + valido, editar out (10), guardar (s)
     const saved = runSync(['config'], {
       env,
-      input: `6\n10\n3\nmalo\n8M\n9\n${dlDir}\ng\n`,
+      input: `7\n11\n4\nmalo\n8M\n10\n${dlDir}\ns\n`,
     });
     assert.equal(saved.status, 0);
-    assert.match(saved.stdout, /Límite no válido/);
-    assert.match(saved.stdout, /Configuración guardada/);
+    assert.match(saved.stdout, /Invalid rate limit/);
+    assert.match(saved.stdout, /Configuration saved/);
 
     const json = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     assert.equal(json.once, true);
@@ -146,28 +146,30 @@ test('asistente inicial `drop config init` guía paso a paso y guarda config.jso
 
   try {
     // Pasos:
-    // 1 server (invalido -> reintento valido)
-    // 2 out
-    // 3 overwrite (s)
-    // 4 no_resume (Enter -> default false)
-    // 5 yes (s)
-    // 6 once (s)
-    // 7 expire (15m)
-    // 8 no_qr (s)
-    // 9 limit (Enter -> sin limite)
-    // 10 relay (Enter -> default false)
+    // 1 lang (Enter -> default en)
+    // 2 server (invalido -> reintento valido)
+    // 3 out
+    // 4 overwrite (y)
+    // 5 no_resume (Enter -> default false)
+    // 6 yes (y)
+    // 7 once (y)
+    // 8 expire (15m)
+    // 9 no_qr (y)
+    // 10 limit (Enter -> unlimited)
+    // 11 relay (Enter -> default false)
     // avanzadas (n)
-    // confirmar guardar (Enter -> S)
+    // confirmar guardar (Enter -> Y)
     const answers = [
+      '',
       'no-url',
       'https://mi-drop.test/',
       dlDir,
-      's',
+      'y',
       '',
-      's',
-      's',
+      'y',
+      'y',
       '15m',
-      's',
+      'y',
       '',
       '',
       'n',
@@ -176,8 +178,8 @@ test('asistente inicial `drop config init` guía paso a paso y guarda config.jso
 
     const res = runSync(['config', 'init'], { env, input: answers });
     assert.equal(res.status, 0);
-    assert.match(res.stdout, /URL de servidor no válida/);
-    assert.match(res.stdout, /Configuración guardada/);
+    assert.match(res.stdout, /Invalid server URL/);
+    assert.match(res.stdout, /Configuration saved/);
 
     const json = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     assert.equal(json.version, 1);
@@ -293,17 +295,68 @@ test('config.json corrupto avisa sin bloquear --no-config ni `drop config reset 
     // Comando normal emite aviso por stderr (y falla por archivo inexistente, no por panic)
     const warn = runSync(['send', path.join(tmp, 'no-existe.txt')], { env });
     assert.equal(warn.status, 1);
-    assert.match(warn.stderr, /Error leyendo la configuración/);
+    assert.match(warn.stderr, /Error reading configuration/);
 
     // Con --no-config no emite aviso de config corrupto
     const clean = runSync(['send', path.join(tmp, 'no-existe.txt'), '--no-config'], { env });
     assert.equal(clean.status, 1);
-    assert.doesNotMatch(clean.stderr, /Error leyendo la configuración/);
+    assert.doesNotMatch(clean.stderr, /Error reading configuration/);
 
     // `drop config reset -y` repara eliminando el archivo corrupto
     const reset = runSync(['config', 'reset', '-y'], { env });
     assert.equal(reset.status, 0);
     assert.equal(fs.existsSync(cfgPath), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('idioma del CLI: inglés por defecto, configurable vía config.json, DROP_LANG y --lang', () => {
+  const tmp = makeTmpDir();
+  const cfgPath = path.join(tmp, 'config.json');
+  const env = { DROP_CONFIG: cfgPath, DROP_LANG: '' };
+
+  try {
+    // 1. Por defecto: inglés
+    const defHelp = runSync(['--help'], { env });
+    assert.equal(defHelp.status, 0);
+    assert.match(defHelp.stdout, /USAGE:/);
+    assert.match(defHelp.stdout, /--lang <en\|es>/);
+
+    // 2. Guardar lang=es en config.json -> salida en español
+    const setEs = runSync(['config', 'set', 'lang', 'es'], { env });
+    assert.equal(setEs.status, 0);
+    const esHelp = runSync(['--help'], { env });
+    assert.equal(esHelp.status, 0);
+    assert.match(esHelp.stdout, /USO:/);
+
+    // 3. --no-config ignora lang=es guardado y vuelve a inglés
+    const noCfgHelp = runSync(['--no-config', '--help'], { env });
+    assert.equal(noCfgHelp.status, 0);
+    assert.match(noCfgHelp.stdout, /USAGE:/);
+
+    // 4. DROP_LANG anula config.json
+    const envEn = runSync(['--help'], { env: { ...env, DROP_LANG: 'en' } });
+    assert.equal(envEn.status, 0);
+    assert.match(envEn.stdout, /USAGE:/);
+
+    // 5. --lang anula DROP_LANG y config.json
+    const flagEs = runSync(['--lang', 'es', '--help'], { env: { ...env, DROP_LANG: 'en' } });
+    assert.equal(flagEs.status, 0);
+    assert.match(flagEs.stdout, /USO:/);
+
+    const flagEqEn = runSync(['--lang=en', '--help'], { env });
+    assert.equal(flagEqEn.status, 0);
+    assert.match(flagEqEn.stdout, /USAGE:/);
+
+    // 6. --lang inválido o sin valor devuelve error
+    const badLang = runSync(['--lang', 'fr', '--help'], { env });
+    assert.equal(badLang.status, 1);
+    assert.match(badLang.stderr, /Idioma no válido|Invalid language/);
+
+    const missingLang = runSync(['--lang'], { env });
+    assert.equal(missingLang.status, 1);
+    assert.match(missingLang.stderr, /necesita un valor|requires a value/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

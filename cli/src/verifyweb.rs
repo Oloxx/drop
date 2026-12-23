@@ -9,6 +9,8 @@ use sha1::{Digest, Sha1};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::i18n::{is_es, t};
+
 pub const DEFAULT_REPO: &str = "Oloxx/drop";
 pub const OFFICIAL_BRANCH: &str = "main";
 const MAX_WEB_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -140,40 +142,70 @@ pub async fn verify_web(
         .user_agent(opts.user_agent)
         .timeout(std::time::Duration::from_secs(20))
         .build()
-        .map_err(|e| VerifyWebError::new(format!("No se pudo crear el cliente HTTP: {e}"), None))?;
+        .map_err(|e| {
+            VerifyWebError::new(
+                if is_es() {
+                    format!("No se pudo crear el cliente HTTP: {e}")
+                } else {
+                    format!("Could not create HTTP client: {e}")
+                },
+                None,
+            )
+        })?;
 
     let ver_res = client
         .get(format!("{base}/version"))
         .send()
         .await
         .map_err(|e| {
-            VerifyWebError::new(format!("No se pudo consultar {base}/version ({e})"), None)
+            VerifyWebError::new(
+                if is_es() {
+                    format!("No se pudo consultar {base}/version ({e})")
+                } else {
+                    format!("Could not query {base}/version ({e})")
+                },
+                None,
+            )
         })?;
     if !ver_res.status().is_success() {
         return Err(VerifyWebError::new(
-            format!("No se pudo consultar {base}/version ({})", ver_res.status().as_u16()),
+            if is_es() {
+                format!(
+                    "No se pudo consultar {base}/version ({})",
+                    ver_res.status().as_u16()
+                )
+            } else {
+                format!(
+                    "Could not query {base}/version (HTTP {})",
+                    ver_res.status().as_u16()
+                )
+            },
             None,
         ));
     }
-    let ver: VersionPayload = ver_res.json().await.map_err(|_| {
+    let no_commit_err = || {
         VerifyWebError::new(
-            "El servidor no dice qué commit sirve (/version sin commit).".to_string(),
-            Some("Un despliegue con DROP_COMMIT (o git rev-parse HEAD) sí se puede verificar.".to_string()),
+            t(
+                "The server does not report which commit it serves (/version missing commit).",
+                "El servidor no dice qué commit sirve (/version sin commit).",
+            ),
+            Some(
+                t(
+                    "A deployment with DROP_COMMIT (or git rev-parse HEAD) can be verified.",
+                    "Un despliegue con DROP_COMMIT (o git rev-parse HEAD) sí se puede verificar.",
+                )
+                .to_string(),
+            ),
         )
-    })?;
+    };
+    let ver: VersionPayload = ver_res.json().await.map_err(|_| no_commit_err())?;
 
     let Some(commit) = ver.commit.filter(|c| is_valid_commit_sha(c)) else {
-        return Err(VerifyWebError::new(
-            "El servidor no dice qué commit sirve (/version sin commit).",
-            Some(
-                "Un despliegue con DROP_COMMIT (o git rev-parse HEAD) sí se puede verificar."
-                    .to_string(),
-            ),
-        ));
+        return Err(no_commit_err());
     };
 
-    // Verificar primero que el commit pertenece a la historia oficial de `main`
-    // y no a un Pull Request sin fusionar o a un fork (Cross-Fork Object Reference).
+    // Verify first that the commit belongs to the official `main` branch history
+    // and not to an unmerged Pull Request or fork (Cross-Fork Object Reference).
     let compare_url = format!(
         "{github_api}/repos/{}/compare/{commit}...{OFFICIAL_BRANCH}",
         opts.repo
@@ -184,42 +216,81 @@ pub async fn verify_web(
         .send()
         .await
         .map_err(|e| {
-            VerifyWebError::new(format!("No se pudo consultar github.com ({e})"), None)
+            VerifyWebError::new(
+                if is_es() {
+                    format!("No se pudo consultar github.com ({e})")
+                } else {
+                    format!("Could not query github.com ({e})")
+                },
+                None,
+            )
         })?;
     if compare_res.status().as_u16() == 404 {
         return Err(VerifyWebError::new(
-            format!("El commit {} no está en github.com/{}.", &commit[..12], opts.repo),
+            if is_es() {
+                format!("El commit {} no está en github.com/{}.", &commit[..12], opts.repo)
+            } else {
+                format!("Commit {} was not found on github.com/{}.", &commit[..12], opts.repo)
+            },
             Some(
-                "Puede ser un fork o código sin subir; imposible verificarlo contra el repositorio oficial."
-                    .to_string(),
+                t(
+                    "It may be a fork or unpushed code; cannot verify against the official repository.",
+                    "Puede ser un fork o código sin subir; imposible verificarlo contra el repositorio oficial.",
+                )
+                .to_string(),
             ),
         ));
     }
     if !compare_res.status().is_success() {
         return Err(VerifyWebError::new(
-            format!(
-                "GitHub devolvió HTTP {} al comprobar la rama {OFFICIAL_BRANCH}.",
-                compare_res.status().as_u16()
-            ),
+            if is_es() {
+                format!(
+                    "GitHub devolvió HTTP {} al comprobar la rama {OFFICIAL_BRANCH}.",
+                    compare_res.status().as_u16()
+                )
+            } else {
+                format!(
+                    "GitHub returned HTTP {} while checking branch {OFFICIAL_BRANCH}.",
+                    compare_res.status().as_u16()
+                )
+            },
             None,
         ));
     }
     let compare_json: GitCompareResponse = compare_res.json().await.map_err(|e| {
-        VerifyWebError::new(format!("Respuesta de comparación de GitHub inválida ({e})"), None)
+        VerifyWebError::new(
+            if is_es() {
+                format!("Respuesta de comparación de GitHub inválida ({e})")
+            } else {
+                format!("Invalid GitHub comparison response ({e})")
+            },
+            None,
+        )
     })?;
     let commits_behind_main = match (compare_json.status.as_str(), compare_json.behind_by) {
         ("identical", 0) if compare_json.ahead_by == 0 => 0,
         ("ahead", 0) => compare_json.ahead_by,
         _ => {
             return Err(VerifyWebError::new(
-                format!(
-                    "El commit {} no pertenece a la rama {OFFICIAL_BRANCH} de github.com/{}.",
-                    &commit[..12],
-                    opts.repo
-                ),
+                if is_es() {
+                    format!(
+                        "El commit {} no pertenece a la rama {OFFICIAL_BRANCH} de github.com/{}.",
+                        &commit[..12],
+                        opts.repo
+                    )
+                } else {
+                    format!(
+                        "Commit {} does not belong to branch {OFFICIAL_BRANCH} of github.com/{}.",
+                        &commit[..12],
+                        opts.repo
+                    )
+                },
                 Some(
-                    "Puede ser un Pull Request sin fusionar, un fork o un commit fuera de main; no es verificable como despliegue oficial."
-                        .to_string(),
+                    t(
+                        "It may be an unmerged Pull Request, a fork, or a commit outside main; cannot verify as an official deployment.",
+                        "Puede ser un Pull Request sin fusionar, un fork o un commit fuera de main; no es verificable como despliegue oficial.",
+                    )
+                    .to_string(),
                 ),
             ));
         }
@@ -232,31 +303,59 @@ pub async fn verify_web(
         .send()
         .await
         .map_err(|e| {
-            VerifyWebError::new(format!("No se pudo consultar github.com ({e})"), None)
+            VerifyWebError::new(
+                if is_es() {
+                    format!("No se pudo consultar github.com ({e})")
+                } else {
+                    format!("Could not query github.com ({e})")
+                },
+                None,
+            )
         })?;
 
     if tree_res.status().as_u16() == 404 {
         return Err(VerifyWebError::new(
-            format!("El commit {} no está en github.com/{}.", &commit[..12], opts.repo),
+            if is_es() {
+                format!("El commit {} no está en github.com/{}.", &commit[..12], opts.repo)
+            } else {
+                format!("Commit {} was not found on github.com/{}.", &commit[..12], opts.repo)
+            },
             Some(
-                "Puede ser un fork o código sin subir; imposible verificarlo contra el repositorio oficial."
-                    .to_string(),
+                t(
+                    "It may be a fork or unpushed code; cannot verify against the official repository.",
+                    "Puede ser un fork o código sin subir; imposible verificarlo contra el repositorio oficial.",
+                )
+                .to_string(),
             ),
         ));
     }
     if !tree_res.status().is_success() {
         return Err(VerifyWebError::new(
-            format!("GitHub devolvió HTTP {}.", tree_res.status().as_u16()),
+            if is_es() {
+                format!("GitHub devolvió HTTP {}.", tree_res.status().as_u16())
+            } else {
+                format!("GitHub returned HTTP {}.", tree_res.status().as_u16())
+            },
             None,
         ));
     }
 
     let tree_json: GitTreeResponse = tree_res.json().await.map_err(|e| {
-        VerifyWebError::new(format!("Respuesta de GitHub inválida ({e})"), None)
+        VerifyWebError::new(
+            if is_es() {
+                format!("Respuesta de GitHub inválida ({e})")
+            } else {
+                format!("Invalid GitHub response ({e})")
+            },
+            None,
+        )
     })?;
     if tree_json.truncated.unwrap_or(false) {
         return Err(VerifyWebError::new(
-            "El árbol del repositorio vino incompleto.",
+            t(
+                "Repository tree response was truncated.",
+                "El árbol del repositorio vino incompleto.",
+            ),
             None,
         ));
     }
@@ -271,7 +370,11 @@ pub async fn verify_web(
 
     if entries.is_empty() || !entries.iter().any(|(rel, _)| rel == "index.html") {
         return Err(VerifyWebError::new(
-            format!("El commit {} no tiene public/index.html.", &commit[..12]),
+            if is_es() {
+                format!("El commit {} no tiene public/index.html.", &commit[..12])
+            } else {
+                format!("Commit {} does not contain public/index.html.", &commit[..12])
+            },
             None,
         ));
     }

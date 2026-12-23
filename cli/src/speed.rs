@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use crate::crypto::{decrypt_chunk, derive_key, encrypt_chunk};
+use crate::i18n::{is_es, t};
 use crate::signaling::{SignalingSender, WsEvent};
 use crate::ui::{BOLD, CYAN, DIM, GREEN, RESET, fmt_bytes, fmt_ms, fmt_speed};
 
@@ -52,9 +53,9 @@ pub fn render_speed_bar(
     let filled = ((width as f64) * pct).round() as usize;
     let empty = width.saturating_sub(filled);
     let label = if direction == "outbound" {
-        "Subida "
+        t("Upload  ", "Subida ")
     } else {
-        "Bajada "
+        t("Download", "Bajada ")
     };
     let bar = format!(
         "{CYAN}{}{DIM}{}{RESET}",
@@ -74,9 +75,9 @@ pub fn render_speed_bar(
 
 pub fn render_speed_bar_complete(direction: &str, rate_bps: f64, total_bytes: u64, total_sec: f64) {
     let label = if direction == "outbound" {
-        "Subida "
+        t("Upload  ", "Subida ")
     } else {
-        "Bajada "
+        t("Download", "Bajada ")
     };
     let bar = format!("{CYAN}{}{RESET}", "█".repeat(24));
     let mut out = std::io::stdout().lock();
@@ -91,25 +92,48 @@ pub fn render_speed_bar_complete(direction: &str, rate_bps: f64, total_bytes: u6
 
 pub fn print_speed_report(res: &SpeedResults) {
     println!("\n{BOLD}================================================================{RESET}");
-    println!("  {GREEN}✔ Resultado de la prueba de velocidad{RESET}");
+    println!(
+        "  {GREEN}✔ {}{RESET}",
+        t("Speed test results", "Resultado de la prueba de velocidad")
+    );
     println!("{BOLD}================================================================{RESET}");
-    println!("  {BOLD}Ruta:{RESET}    {}", res.path_desc);
-    println!(
-        "  {BOLD}Latencia:{RESET} {CYAN}{}{RESET}",
-        fmt_ms(Some(res.rtt_ms))
-    );
-    println!(
-        "  {BOLD}Subida:{RESET}   {}  {DIM}({} en {:.2}s){RESET}",
-        fmt_speed(res.out_rate),
-        fmt_bytes(res.out_bytes),
-        res.out_sec
-    );
-    println!(
-        "  {BOLD}Bajada:{RESET}   {}  {DIM}({} en {:.2}s){RESET}",
-        fmt_speed(res.in_rate),
-        fmt_bytes(res.in_bytes),
-        res.in_sec
-    );
+    if is_es() {
+        println!("  {BOLD}Ruta:{RESET}    {}", res.path_desc);
+        println!(
+            "  {BOLD}Latencia:{RESET} {CYAN}{}{RESET}",
+            fmt_ms(Some(res.rtt_ms))
+        );
+        println!(
+            "  {BOLD}Subida:{RESET}   {}  {DIM}({} en {:.2}s){RESET}",
+            fmt_speed(res.out_rate),
+            fmt_bytes(res.out_bytes),
+            res.out_sec
+        );
+        println!(
+            "  {BOLD}Bajada:{RESET}   {}  {DIM}({} en {:.2}s){RESET}",
+            fmt_speed(res.in_rate),
+            fmt_bytes(res.in_bytes),
+            res.in_sec
+        );
+    } else {
+        println!("  {BOLD}Path:{RESET}     {}", res.path_desc);
+        println!(
+            "  {BOLD}Latency:{RESET}  {CYAN}{}{RESET}",
+            fmt_ms(Some(res.rtt_ms))
+        );
+        println!(
+            "  {BOLD}Upload:{RESET}   {}  {DIM}({} in {:.2}s){RESET}",
+            fmt_speed(res.out_rate),
+            fmt_bytes(res.out_bytes),
+            res.out_sec
+        );
+        println!(
+            "  {BOLD}Download:{RESET} {}  {DIM}({} in {:.2}s){RESET}",
+            fmt_speed(res.in_rate),
+            fmt_bytes(res.in_bytes),
+            res.in_sec
+        );
+    }
     println!("{BOLD}================================================================{RESET}\n");
 }
 
@@ -522,7 +546,8 @@ impl SpeedChannel {
                         Some("rtt") => {
                             let ms = msg.get("ms").and_then(|v| v.as_f64());
                             println!(
-                                "  {BOLD}Latencia (RTT):{RESET} {CYAN}{}{RESET}\n",
+                                "  {BOLD}{}{RESET} {CYAN}{}{RESET}\n",
+                                t("Latency (RTT):", "Latencia (RTT):"),
                                 fmt_ms(ms)
                             );
                             continue;
@@ -534,7 +559,12 @@ impl SpeedChannel {
                     }
                     self.queued_ctrl.push(msg);
                 }
-                Ok(None) => return Err("Canal cerrado inesperadamente".to_string()),
+                Ok(None) => {
+                    return Err(
+                        t("Channel closed unexpectedly", "Canal cerrado inesperadamente")
+                            .to_string(),
+                    );
+                }
                 Err(_) => return Err("TIMEOUT_WAITING_CONTROL".to_string()),
             }
         }
@@ -625,7 +655,11 @@ pub async fn run_speed_test(
 
     if is_host {
         let mut out = std::io::stdout().lock();
-        let _ = write!(out, "  {DIM}Midiendo latencia de red (RTT)...{RESET}");
+        let _ = write!(
+            out,
+            "  {DIM}{}{RESET}",
+            t("Measuring network latency (RTT)...", "Midiendo latencia de red (RTT)...")
+        );
         let _ = out.flush();
         drop(out);
 
@@ -652,7 +686,8 @@ pub async fn run_speed_test(
         results.rtt_ms = min_rtt;
         channel.send_control(&json!({ "k": "rtt", "ms": min_rtt })).await?;
         println!(
-            "\r  {BOLD}Latencia (RTT):{RESET} {CYAN}{}{RESET}   \x1b[K\n",
+            "\r  {BOLD}{}{RESET} {CYAN}{}{RESET}   \x1b[K\n",
+            t("Latency (RTT):", "Latencia (RTT):"),
             fmt_ms(Some(min_rtt))
         );
 

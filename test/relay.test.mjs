@@ -28,7 +28,7 @@ const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 function runCli(args) {
   const [cmd, cmdArgs] = cliSpawnTarget(args);
   const proc = spawn(cmd, cmdArgs, {
-    env: { ...process.env, DROP_NO_UPNP: '1' },
+    env: { ...process.env, DROP_NO_UPNP: '1', DROP_NO_CONFIG: '1', DROP_LANG: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.output = '';
@@ -67,7 +67,7 @@ async function relayRoundTrip(env, sizeMb) {
   const sender = runCli(['send', src, '--server', server.http, '--relay']);
   let receiver = null;
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
     const t0 = performance.now();
     receiver = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir]);
     const exitCode = await receiver.exited;
@@ -80,7 +80,7 @@ ${sender.output}`);
     const got = fs.readFileSync(path.join(outDir, 'grande.bin'));
     assert.equal(got.length, body.length);
     assert.equal(sha256(got), sha256(body), 'el archivo recibido no coincide');
-    await sender.waitFor(/Transferencia completada con éxito/, 15_000);
+    await sender.waitFor(/Transfer completed successfully/, 15_000);
     return seconds;
   } finally {
     receiver?.kill('SIGKILL');
@@ -114,20 +114,20 @@ test('relay CLI -> CLI entrega un archivo por encima de la ventana de 8 MB', { t
   let receiver = null;
 
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
 
     receiver = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir]);
     const exitCode = await receiver.exited;
 
     assert.equal(exitCode, 0, `el receptor falló:\n${receiver.output}\n--- emisor ---\n${sender.output}`);
-    assert.match(receiver.output, /MODO RELAY POR INTERNET/);
+    assert.match(receiver.output, /INTERNET RELAY MODE/);
 
     const got = fs.readFileSync(path.join(outDir, 'grande.bin'));
     assert.equal(got.length, body.length);
     assert.equal(sha256(got), sha256(body), 'el archivo recibido no coincide');
 
     // Y el emisor tiene que darse por enterado del final, no quedarse esperando.
-    await sender.waitFor(/Transferencia completada con éxito/, 15_000);
+    await sender.waitFor(/Transfer completed successfully/, 15_000);
   } finally {
     receiver?.kill('SIGKILL');
     sender.kill('SIGKILL');
@@ -151,7 +151,7 @@ test('relay CLI: cli-accept y cli-retry sin cli-proof son ignorados y no queman 
   let receiver = null;
 
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
     const roomId = code.split('-')[0];
 
     attacker = await openSocket(server.ws);
@@ -202,7 +202,7 @@ test('relay CLI: receptor rechazado en peer_gate no puede iniciar transferencia 
 
   const [cmd, cmdArgs] = cliSpawnTarget(['send', src, '--server', server.http, '--relay', '--once']);
   const sender = spawn(cmd, cmdArgs, {
-    env: { ...process.env, DROP_NO_UPNP: '1', DROP_FORCE_PROMPT: '1' },
+    env: { ...process.env, DROP_NO_UPNP: '1', DROP_NO_CONFIG: '1', DROP_LANG: '', DROP_FORCE_PROMPT: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   sender.output = '';
@@ -223,7 +223,7 @@ test('relay CLI: receptor rechazado en peer_gate no puede iniciar transferencia 
 
   let ws = null;
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
     const roomId = code.split('-')[0];
     const key = deriveKey(code);
 
@@ -246,7 +246,7 @@ test('relay CLI: receptor rechazado en peer_gate no puede iniciar transferencia 
         proof: proofFromKey(key, offer.data.nonce),
       },
     });
-    await sender.waitFor(/¿Le dejas descargar\?/, 10_000);
+    await sender.waitFor(/Allow download\?/, 10_000);
     sender.stdin.write('n\n');
 
     const denied = await ws.until((m) => m.t === 'signal' && m.data?.type === 'cli-denied');
@@ -295,7 +295,7 @@ test('speed relay CLI: cli-speed-accept sin proof válido es rechazado y un clie
   let badWs = null;
   let guest = null;
   try {
-    const [, code] = await host.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await host.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
     const roomId = code.split('-')[0];
 
     // 1. Atacante con solo los 4 digitos intenta cli-speed-accept sin proof -> rechazado
@@ -324,7 +324,7 @@ test('speed relay CLI: cli-speed-accept sin proof válido es rechazado y un clie
 
     assert.equal(await guest.exited, 0, guest.output);
     assert.equal(await host.exited, 0, host.output);
-    assert.match(guest.output, /Resultado de la prueba de velocidad/);
+    assert.match(guest.output, /Speed test results/);
   } finally {
     badWs?.close();
     if (guest && !guest.killed) guest.kill('SIGKILL');

@@ -15,7 +15,7 @@ const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 function runCli(args, { env = {}, stdin = 'ignore' } = {}) {
   const [cmd, cmdArgs] = cliSpawnTarget(args);
   const proc = spawn(cmd, cmdArgs, {
-    env: { ...process.env, DROP_NO_UPNP: '1', ...env },
+    env: { ...process.env, DROP_NO_UPNP: '1', DROP_NO_CONFIG: '1', DROP_LANG: '', ...env },
     stdio: [stdin, 'pipe', 'pipe'],
   });
   proc.output = '';
@@ -53,8 +53,8 @@ test('--once cierra el emisor tras la primera descarga completa', { timeout: 60_
   const sender = runCli(['send', src, '--server', server.http, '--relay', '--once']);
   let receiver = null;
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
-    await sender.waitFor(/se cierra tras la primera descarga/, 5_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    await sender.waitFor(/will close after the first download/, 5_000);
 
     receiver = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir]);
     assert.equal(await receiver.exited, 0, receiver.output);
@@ -62,7 +62,7 @@ test('--once cierra el emisor tras la primera descarga completa', { timeout: 60_
     // Sin Ctrl+C: el emisor sale solo, con codigo 0, y lo dice.
     const exitCode = await withTimeout(sender.exited, 15_000, 'el emisor');
     assert.equal(exitCode, 0, sender.output);
-    assert.match(sender.output, /Entrega única completada/);
+    assert.match(sender.output, /Single delivery completed/);
     assert.ok(fs.existsSync(path.join(outDir, 'uno.bin')));
   } finally {
     receiver?.kill('SIGKILL');
@@ -80,13 +80,13 @@ test('--expire cierra el emisor solo cuando nadie ha descargado', { timeout: 30_
 
   const sender = runCli(['send', src, '--server', server.http, '--relay', '--expire', '2s']);
   try {
-    await sender.waitFor(/Código:\s+\d{4}/, 20_000);
-    await sender.waitFor(/caduca en 2s/, 5_000);
+    await sender.waitFor(/Code:\s+\d{4}/, 20_000);
+    await sender.waitFor(/expires in 2s/, 5_000);
     const t0 = Date.now();
     const exitCode = await withTimeout(sender.exited, 15_000, 'el emisor');
     assert.equal(exitCode, 0, sender.output);
     assert.ok(Date.now() - t0 < 10_000, 'tardó demasiado en caducar');
-    assert.match(sender.output, /Canal caducado/);
+    assert.match(sender.output, /Channel expired/);
   } finally {
     sender.kill('SIGKILL');
     server.stop();
@@ -97,8 +97,8 @@ test('--expire cierra el emisor solo cuando nadie ha descargado', { timeout: 30_
 test('--expire con una duración mal escrita no abre ningún canal', async () => {
   const proc = runCli(['send', 'package.json', '--expire', 'luego']);
   assert.equal(await proc.exited, 1);
-  assert.match(proc.output, /Duración no válida/);
-  assert.doesNotMatch(proc.output, /Canal abierto/);
+  assert.match(proc.output, /Invalid duration/);
+  assert.doesNotMatch(proc.output, /Channel still open/);
 });
 
 // ------------------------------------------------- --text / --stdout (#34)
@@ -112,8 +112,8 @@ test('--text envía un fragmento y --stdout lo vuelca limpio por la tubería sin
   });
   let receiver = null;
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
-    assert.match(sender.output, /message\.txt|1 archivo/);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    assert.match(sender.output, /message\.txt|1 file/);
     assert.deepEqual(fs.readdirSync(fakeTmp), [], '--text no debe escribir ningún archivo temporal en disco');
 
     const [cmd, cmdArgs] = cliSpawnTarget(['recv', code, '--server', server.http, '--relay', '--stdout']);
@@ -130,8 +130,8 @@ test('--text envía un fragmento y --stdout lo vuelca limpio por la tubería sin
     assert.equal(exitCode, 0, err);
     // stdout lleva SOLO el contenido, byte a byte; todo lo demas fue a stderr.
     assert.equal(Buffer.concat(out).toString('utf-8'), texto);
-    assert.match(err, /Buscando emisor/);
-    assert.match(err, /verificado/);
+    assert.match(err, /Looking for sender/);
+    assert.match(err, /verified/);
   } finally {
     receiver?.kill('SIGKILL');
     sender.kill('SIGKILL');
@@ -156,13 +156,13 @@ test('la confirmación "¿Le dejas descargar?" se acepta simplemente con Enter',
   });
   let receiver = null;
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
     receiver = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir]);
 
-    await sender.waitFor(/¿Le dejas descargar\? \(S\/n\):/, 15_000);
+    await sender.waitFor(/Allow download\? \(Y\/n\):/, 15_000);
     sender.stdin.write('\n');
 
-    await sender.waitFor(/Autorizado/, 5_000);
+    await sender.waitFor(/Allowed/, 5_000);
     assert.equal(await receiver.exited, 0, receiver.output);
     assert.equal(await sender.exited, 0, sender.output);
     assert.deepEqual(fs.readFileSync(path.join(outDir, 'uno.bin')), fs.readFileSync(src));
@@ -188,13 +188,13 @@ test('la confirmación "¿Le dejas descargar?" se rechaza con "n"', { timeout: 6
   });
   let receiver = null;
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
     receiver = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir]);
 
-    await sender.waitFor(/¿Le dejas descargar\? \(S\/n\):/, 15_000);
+    await sender.waitFor(/Allow download\? \(Y\/n\):/, 15_000);
     sender.stdin.write('n\n');
 
-    await sender.waitFor(/Rechazado/, 5_000);
+    await sender.waitFor(/Denied/, 5_000);
     await withTimeout(receiver.exited, 10_000, 'el receptor');
     assert.notEqual(await receiver.exited, 0);
     assert.ok(!fs.existsSync(path.join(outDir, 'uno.bin')));

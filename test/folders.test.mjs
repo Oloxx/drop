@@ -60,8 +60,8 @@ test('drop send <carpeta> llega con su arbol y el hash de cada archivo', { timeo
   const sender = runCli(['send', src, '--server', server.http, '--relay', '--no-qr']);
   let receiver = null;
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
-    assert.match(sender.output, /4 archivo\(s\) en 1 carpeta\(s\)/);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    assert.match(sender.output, /4 file\(s\) in 1 folder\(s\)/);
 
     receiver = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir]);
     assert.equal(await receiver.exited, 0, receiver.output);
@@ -71,7 +71,7 @@ test('drop send <carpeta> llega con su arbol y el hash de cada archivo', { timeo
       assert.equal(got.equals(body), true, `${rel} no coincide`);
     }
     assert.ok(!fs.existsSync(path.join(outDir, 'proyecto', 'vacia')), 'una carpeta vacia no viaja');
-    assert.match(receiver.output, /proyecto\/src\/lib\/util\.js ✔ verificado/);
+    assert.match(receiver.output, /proyecto\/src\/lib\/util\.js ✔ verified/);
   } finally {
     receiver?.kill('SIGKILL');
     sender.kill('SIGKILL');

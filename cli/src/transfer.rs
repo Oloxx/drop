@@ -24,6 +24,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::crypto::{decrypt_chunk, derive_key, encrypt_chunk, seal_frame, unseal_frame};
 use crate::discovery::{is_local_address, plain_address};
+use crate::i18n::{is_es, t};
 use crate::select::select_files;
 use crate::shared::protocol::{FileEntry, PROTOCOL_VERSION, picked_files};
 use crate::signaling::{SignalingSender, WsEvent};
@@ -205,7 +206,10 @@ pub fn validate_single_file_selection(
     if count > 1 {
         return Err(TransferError::new(
             "STDOUT_MULTI",
-            "--stdout solo admite un archivo por envío (usa --only para elegir uno).",
+            t(
+                "--stdout only supports a single file per transfer (use --only to pick one).",
+                "--stdout solo admite un archivo por envío (usa --only para elegir uno).",
+            ),
         ));
     }
     Ok(())
@@ -301,10 +305,17 @@ fn ensure_no_symlinks_under(output_root: &Path, target: &Path) -> Result<(), Tra
     let unsafe_symlink = || {
         TransferError::new(
             "UNSAFE_NAME",
-            format!(
-                "Ruta destino insegura (atraviesa un enlace simbólico o sale del destino): {}",
-                target.display()
-            ),
+            if is_es() {
+                format!(
+                    "Ruta destino insegura (atraviesa un enlace simbólico o sale del destino): {}",
+                    target.display()
+                )
+            } else {
+                format!(
+                    "Unsafe destination path (traverses a symlink or escapes destination): {}",
+                    target.display()
+                )
+            },
         )
     };
     let clean_root = lexically_clean(output_root);
@@ -333,7 +344,11 @@ fn ensure_no_symlinks_under(output_root: &Path, target: &Path) -> Result<(), Tra
             Err(e) => {
                 return Err(TransferError::new(
                     "IO",
-                    format!("No se pudo inspeccionar {}: {e}", cur.display()),
+                    if is_es() {
+                        format!("No se pudo inspeccionar {}: {e}", cur.display())
+                    } else {
+                        format!("Could not inspect {}: {e}", cur.display())
+                    },
                 ));
             }
         }
@@ -346,18 +361,39 @@ fn create_dirs_safely(output_root: &Path, parent: &Path) -> Result<(), TransferE
     let unsafe_err = || {
         TransferError::new(
             "UNSAFE_NAME",
-            format!(
-                "Carpeta destino insegura (enlace simbólico o escape de directorio): {}",
-                parent.display()
-            ),
+            if is_es() {
+                format!(
+                    "Carpeta destino insegura (enlace simbólico o escape de directorio): {}",
+                    parent.display()
+                )
+            } else {
+                format!(
+                    "Unsafe destination folder (symlink or directory escape): {}",
+                    parent.display()
+                )
+            },
         )
     };
     let clean_root = lexically_clean(output_root);
     std::fs::create_dir_all(&clean_root).map_err(|e| {
-        TransferError::new("IO", format!("No se pudo crear carpeta destino: {e}"))
+        TransferError::new(
+            "IO",
+            if is_es() {
+                format!("No se pudo crear carpeta destino: {e}")
+            } else {
+                format!("Could not create destination folder: {e}")
+            },
+        )
     })?;
     let canon_root = std::fs::canonicalize(&clean_root).map_err(|e| {
-        TransferError::new("IO", format!("No se pudo resolver carpeta destino: {e}"))
+        TransferError::new(
+            "IO",
+            if is_es() {
+                format!("No se pudo resolver carpeta destino: {e}")
+            } else {
+                format!("Could not resolve destination folder: {e}")
+            },
+        )
     })?;
 
     let rel = parent.strip_prefix(&clean_root).map_err(|_| unsafe_err())?;
@@ -375,13 +411,24 @@ fn create_dirs_safely(output_root: &Path, parent: &Path) -> Result<(), TransferE
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::create_dir(&cur).map_err(|e| {
-                    TransferError::new("IO", format!("No se pudo crear carpeta destino: {e}"))
+                    TransferError::new(
+                        "IO",
+                        if is_es() {
+                            format!("No se pudo crear carpeta destino: {e}")
+                        } else {
+                            format!("Could not create destination folder: {e}")
+                        },
+                    )
                 })?;
             }
             Err(e) => {
                 return Err(TransferError::new(
                     "IO",
-                    format!("No se pudo inspeccionar carpeta destino: {e}"),
+                    if is_es() {
+                        format!("No se pudo inspeccionar carpeta destino: {e}")
+                    } else {
+                        format!("Could not inspect destination folder: {e}")
+                    },
                 ));
             }
         }
@@ -405,7 +452,11 @@ pub fn safe_output_path(
     let unsafe_err = || {
         TransferError::new(
             "UNSAFE_NAME",
-            format!("Nombre de archivo o ruta insegura rechazada: {raw_name:?}"),
+            if is_es() {
+                format!("Nombre de archivo o ruta insegura rechazada: {raw_name:?}")
+            } else {
+                format!("Rejected unsafe filename or path: {raw_name:?}")
+            },
         )
     };
 
@@ -525,7 +576,11 @@ pub fn reserve_output_path(
                     if overwrite {
                         return Err(TransferError::new(
                             "UNSAFE_NAME",
-                            format!("El destino {} es un enlace simbólico.", cand.display()),
+                            if is_es() {
+                                format!("El destino {} es un enlace simbólico.", cand.display())
+                            } else {
+                                format!("Destination {} is a symlink.", cand.display())
+                            },
                         ));
                     }
                     continue;
@@ -538,7 +593,11 @@ pub fn reserve_output_path(
             Err(e) => {
                 return Err(TransferError::new(
                     "IO",
-                    format!("No se pudo inspeccionar {}: {e}", cand.display()),
+                    if is_es() {
+                        format!("No se pudo inspeccionar {}: {e}", cand.display())
+                    } else {
+                        format!("Could not inspect {}: {e}", cand.display())
+                    },
                 ));
             }
         }
@@ -549,7 +608,14 @@ pub fn reserve_output_path(
                     if overwrite {
                         return Err(TransferError::new(
                             "UNSAFE_NAME",
-                            format!("El archivo temporal {} es un enlace simbólico.", part.display()),
+                            if is_es() {
+                                format!(
+                                    "El archivo temporal {} es un enlace simbólico.",
+                                    part.display()
+                                )
+                            } else {
+                                format!("Temporary file {} is a symlink.", part.display())
+                            },
                         ));
                     }
                     continue;
@@ -571,7 +637,11 @@ pub fn reserve_output_path(
             Err(e) => {
                 return Err(TransferError::new(
                     "IO",
-                    format!("No se pudo inspeccionar {}: {e}", part.display()),
+                    if is_es() {
+                        format!("No se pudo inspeccionar {}: {e}", part.display())
+                    } else {
+                        format!("Could not inspect {}: {e}", part.display())
+                    },
                 ));
             }
         };
@@ -587,10 +657,17 @@ pub fn reserve_output_path(
 
     Err(TransferError::new(
         "DEST_COLLISION",
-        format!(
-            "Demasiados archivos con el mismo nombre para {}",
-            base.file_name().unwrap_or_default().to_string_lossy()
-        ),
+        if is_es() {
+            format!(
+                "Demasiados archivos con el mismo nombre para {}",
+                base.file_name().unwrap_or_default().to_string_lossy()
+            )
+        } else {
+            format!(
+                "Too many files with the same name for {}",
+                base.file_name().unwrap_or_default().to_string_lossy()
+            )
+        },
     ))
 }
 
@@ -738,33 +815,65 @@ pub async fn open_file_sink(
             .write(true)
             .open(&reserved.part_path)
             .await
-            .map_err(|e| TransferError::new("IO", format!("No se pudo reabrir .part: {e}")))?;
+            .map_err(|e| {
+                TransferError::new(
+                    "IO",
+                    if is_es() {
+                        format!("No se pudo reabrir .part: {e}")
+                    } else {
+                        format!("Could not reopen .part: {e}")
+                    },
+                )
+            })?;
         ensure_no_symlinks_under(&reserved.output_root, &reserved.part_path)?;
 
         let mut remaining = offset;
         let mut buf = vec![0u8; 256 * 1024];
         while remaining > 0 {
             let max_read = remaining.min(buf.len() as u64) as usize;
-            let n = f
-                .read(&mut buf[..max_read])
-                .await
-                .map_err(|e| TransferError::new("IO", format!("Error leyendo .part: {e}")))?;
+            let n = f.read(&mut buf[..max_read]).await.map_err(|e| {
+                TransferError::new(
+                    "IO",
+                    if is_es() {
+                        format!("Error leyendo .part: {e}")
+                    } else {
+                        format!("Error reading .part: {e}")
+                    },
+                )
+            })?;
             if n == 0 {
                 return Err(TransferError::new(
                     "IO",
-                    "El archivo .part es más corto que el offset acordado",
+                    t(
+                        "The .part file is shorter than the agreed resume offset",
+                        "El archivo .part es más corto que el offset acordado",
+                    ),
                 ));
             }
             hasher.update(&buf[..n]);
             remaining -= n as u64;
         }
 
-        f.set_len(offset)
-            .await
-            .map_err(|e| TransferError::new("IO", format!("No se pudo truncar .part: {e}")))?;
-        f.seek(SeekFrom::Start(offset))
-            .await
-            .map_err(|e| TransferError::new("IO", format!("Error posicionando .part: {e}")))?;
+        f.set_len(offset).await.map_err(|e| {
+            TransferError::new(
+                "IO",
+                if is_es() {
+                    format!("No se pudo truncar .part: {e}")
+                } else {
+                    format!("Could not truncate .part: {e}")
+                },
+            )
+        })?;
+        f.seek(SeekFrom::Start(offset)).await.map_err(|e| {
+            TransferError::new(
+                "IO",
+                if is_es() {
+                    format!("Error posicionando .part: {e}")
+                } else {
+                    format!("Error seeking .part: {e}")
+                },
+            )
+        })?;
         bytes_written = offset;
         f
     } else {
@@ -773,7 +882,10 @@ pub async fn open_file_sink(
                 if meta.file_type().is_symlink() || !meta.is_file() {
                     return Err(TransferError::new(
                         "UNSAFE_NAME",
-                        "El archivo temporal .part no es un archivo regular seguro.",
+                        t(
+                            "Temporary .part file is not a safe regular file.",
+                            "El archivo temporal .part no es un archivo regular seguro.",
+                        ),
                     ));
                 }
                 if overwrite || meta.len() == 0 {
@@ -782,7 +894,14 @@ pub async fn open_file_sink(
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                return Err(TransferError::new("IO", format!("No se pudo inspeccionar .part: {e}")));
+                return Err(TransferError::new(
+                    "IO",
+                    if is_es() {
+                        format!("No se pudo inspeccionar .part: {e}")
+                    } else {
+                        format!("Could not inspect .part: {e}")
+                    },
+                ));
             }
         }
         OpenOptions::new()
@@ -790,7 +909,16 @@ pub async fn open_file_sink(
             .create_new(true)
             .open(&reserved.part_path)
             .await
-            .map_err(|e| TransferError::new("IO", format!("No se pudo crear .part: {e}")))?
+            .map_err(|e| {
+                TransferError::new(
+                    "IO",
+                    if is_es() {
+                        format!("No se pudo crear .part: {e}")
+                    } else {
+                        format!("Could not create .part: {e}")
+                    },
+                )
+            })?
     };
 
     Ok(FileSink {
@@ -806,13 +934,19 @@ pub async fn open_file_sink(
 
 impl FileSink {
     pub async fn write_chunk(&mut self, data: &[u8]) -> Result<(), TransferError> {
-        let f = self
-            .file
-            .as_mut()
-            .ok_or_else(|| TransferError::new("IO", "Archivo ya cerrado"))?;
-        f.write_all(data)
-            .await
-            .map_err(|e| TransferError::new("IO", format!("Error escribiendo en disco: {e}")))?;
+        let f = self.file.as_mut().ok_or_else(|| {
+            TransferError::new("IO", t("File already closed", "Archivo ya cerrado"))
+        })?;
+        f.write_all(data).await.map_err(|e| {
+            TransferError::new(
+                "IO",
+                if is_es() {
+                    format!("Error escribiendo en disco: {e}")
+                } else {
+                    format!("Error writing to disk: {e}")
+                },
+            )
+        })?;
         self.hasher.update(data);
         self.bytes_written += data.len() as u64;
         Ok(())
@@ -821,7 +955,14 @@ impl FileSink {
     pub async fn commit(mut self, expected_sha256: &str) -> Result<String, TransferError> {
         if let Some(mut f) = self.file.take() {
             f.flush().await.map_err(|e| {
-                TransferError::new("IO", format!("Error volcando archivo al disco: {e}"))
+                TransferError::new(
+                    "IO",
+                    if is_es() {
+                        format!("Error volcando archivo al disco: {e}")
+                    } else {
+                        format!("Error flushing file to disk: {e}")
+                    },
+                )
             })?;
             drop(f);
         }
@@ -839,7 +980,10 @@ impl FileSink {
             let _ = fs::remove_file(&self.part_path).await;
             return Err(TransferError::new(
                 "INTEGRITY_MISMATCH",
-                "El código o los datos fueron alterados: la comprobación SHA-256 falló.",
+                t(
+                    "Code or data was altered: SHA-256 verification failed.",
+                    "El código o los datos fueron alterados: la comprobación SHA-256 falló.",
+                ),
             ));
         }
 
@@ -854,17 +998,28 @@ impl FileSink {
                     .map_err(|e| {
                         TransferError::new(
                             "IO",
-                            format!("No se pudo renombrar {}: {e}", self.final_path.display()),
+                            if is_es() {
+                                format!("No se pudo renombrar {}: {e}", self.final_path.display())
+                            } else {
+                                format!("Could not rename {}: {e}", self.final_path.display())
+                            },
                         )
                     })?;
             } else {
                 let _ = fs::remove_file(&self.part_path).await;
                 return Err(TransferError::new(
                     "IO",
-                    format!(
-                        "No se pudo instalar {}: {first_err}",
-                        self.final_path.display()
-                    ),
+                    if is_es() {
+                        format!(
+                            "No se pudo instalar {}: {first_err}",
+                            self.final_path.display()
+                        )
+                    } else {
+                        format!(
+                            "Could not finalize {}: {first_err}",
+                            self.final_path.display()
+                        )
+                    },
                 ));
             }
         }
@@ -973,7 +1128,11 @@ pub async fn read_tcp_frame(
         Err(e) => {
             return Err(TransferError::new(
                 "IO",
-                format!("Conexión TCP interrumpida: {e}"),
+                if is_es() {
+                    format!("Conexión TCP interrumpida: {e}")
+                } else {
+                    format!("TCP connection interrupted: {e}")
+                },
             ));
         }
     }
@@ -981,40 +1140,72 @@ pub async fn read_tcp_frame(
     if len == 0 || len > MAX_FRAME_LEN {
         return Err(TransferError::new(
             "PROTOCOL_FRAME",
-            "Trama TCP fuera de rango o código incorrecto.",
+            t(
+                "TCP frame out of range or wrong code.",
+                "Trama TCP fuera de rango o código incorrecto.",
+            ),
         ));
     }
 
     let mut body = vec![0u8; len];
     stream.read_exact(&mut body).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {
-            TransferError::new("TRUNCATED", "Conexión cerrada a mitad de una trama")
+            TransferError::new(
+                "TRUNCATED",
+                t(
+                    "Connection closed mid-frame",
+                    "Conexión cerrada a mitad de una trama",
+                ),
+            )
         } else {
-            TransferError::new("IO", format!("Error leyendo trama TCP: {e}"))
+            TransferError::new(
+                "IO",
+                if is_es() {
+                    format!("Error leyendo trama TCP: {e}")
+                } else {
+                    format!("Error reading TCP frame: {e}")
+                },
+            )
         }
     })?;
 
     let plain = decrypt_with_cipher(&body, key).map_err(|_| {
         TransferError::new(
             "BAD_CODE",
-            "El código no coincide o la conexión fue alterada.",
+            t(
+                "Code does not match or connection was tampered with.",
+                "El código no coincide o la conexión fue alterada.",
+            ),
         )
     })?;
     if plain.is_empty() {
-        return Err(TransferError::new("PROTOCOL_FRAME", "Trama vacía"));
+        return Err(TransferError::new(
+            "PROTOCOL_FRAME",
+            t("Empty frame", "Trama vacía"),
+        ));
     }
 
     match plain[0] {
         FRAME_CONTROL => {
             let val: Value = serde_json::from_slice(&plain[1..]).map_err(|_| {
-                TransferError::new("PROTOCOL_ERROR", "Mensaje de control JSON inválido")
+                TransferError::new(
+                    "PROTOCOL_ERROR",
+                    t(
+                        "Invalid JSON control message",
+                        "Mensaje de control JSON inválido",
+                    ),
+                )
             })?;
             Ok(Some(DecodedFrame::Control(val)))
         }
         FRAME_DATA => Ok(Some(DecodedFrame::Data(plain[1..].to_vec()))),
         other => Err(TransferError::new(
             "PROTOCOL_FRAME",
-            format!("Tipo de trama desconocido: {other}"),
+            if is_es() {
+                format!("Tipo de trama desconocido: {other}")
+            } else {
+                format!("Unknown frame type: {other}")
+            },
         )),
     }
 }
@@ -1110,22 +1301,34 @@ pub async fn attach_sender_with_stdin_claim(
 
     // Sondeos de puerto (`probe_candidate_ips`) cierran al instante: no molestan al usuario.
     if !settle_peer(&stream).await {
-        return Err(TransferError::new("PROBE", "Conexión cerrada durante sondeo"));
+        return Err(TransferError::new(
+            "PROBE",
+            t("Connection closed during probe", "Conexión cerrada durante sondeo"),
+        ));
     }
     if let Some(flag) = &is_closed
         && flag.load(std::sync::atomic::Ordering::SeqCst)
     {
-        return Err(TransferError::new("CANCELLED", "Transferencia cancelada"));
+        return Err(TransferError::new(
+            "CANCELLED",
+            t("Transfer cancelled", "Transferencia cancelada"),
+        ));
     }
 
     let peer_addr = stream
         .peer_addr()
         .map(|a| plain_address(&a.ip().to_string()).to_string())
-        .unwrap_or_else(|_| "desconocido".to_string());
+        .unwrap_or_else(|_| t("unknown", "desconocido").to_string());
     let path_desc = if is_local_address(&peer_addr) {
-        format!("TCP directo local ({peer_addr})")
-    } else {
+        if is_es() {
+            format!("TCP directo local ({peer_addr})")
+        } else {
+            format!("direct local TCP ({peer_addr})")
+        }
+    } else if is_es() {
         format!("TCP directo internet ({peer_addr})")
+    } else {
+        format!("direct internet TCP ({peer_addr})")
     };
 
     if let Some(gate) = on_peer {
@@ -1138,7 +1341,10 @@ pub async fn attach_sender_with_stdin_claim(
         if !gate(info).await {
             return Err(TransferError::new(
                 "DENIED",
-                "Conexión rechazada por el emisor",
+                t(
+                    "Connection rejected by sender",
+                    "Conexión rechazada por el emisor",
+                ),
             ));
         }
     }
@@ -1152,7 +1358,16 @@ pub async fn attach_sender_with_stdin_claim(
         }),
     )
     .await
-    .map_err(|e| TransferError::new("IO", format!("No se pudo enviar manifiesto: {e}")))?;
+    .map_err(|e| {
+        TransferError::new(
+            "IO",
+            if is_es() {
+                format!("No se pudo enviar manifiesto: {e}")
+            } else {
+                format!("Could not send manifest: {e}")
+            },
+        )
+    })?;
 
     let ready_frame = match timeout(tcp_handshake_timeout(), read_tcp_frame(&mut stream, &key)).await
     {
@@ -1160,7 +1375,10 @@ pub async fn attach_sender_with_stdin_claim(
         Err(_) => {
             return Err(TransferError::new(
                 "TIMEOUT",
-                "Tiempo de espera agotado esperando confirmación ('ready') del receptor",
+                t(
+                    "Timed out waiting for receiver confirmation ('ready')",
+                    "Tiempo de espera agotado esperando confirmación ('ready') del receptor",
+                ),
             ));
         }
     };
@@ -1171,13 +1389,19 @@ pub async fn attach_sender_with_stdin_claim(
         Some(_) => {
             return Err(TransferError::new(
                 "PROTOCOL_ERROR",
-                "Se esperaba mensaje 'ready' del receptor",
+                t(
+                    "Expected 'ready' message from receiver",
+                    "Se esperaba mensaje 'ready' del receptor",
+                ),
             ));
         }
         None => {
             return Err(TransferError::new(
                 "CANCELLED",
-                "El receptor cerró la conexión antes de aceptar",
+                t(
+                    "Receiver closed connection before accepting",
+                    "El receptor cerró la conexión antes de aceptar",
+                ),
             ));
         }
     };
@@ -1238,7 +1462,16 @@ pub async fn attach_sender_with_stdin_claim(
             &json!({ "k": "start", "index": idx, "offset": offset }),
         )
         .await
-        .map_err(|e| TransferError::new("IO", format!("Error iniciando archivo: {e}")))?;
+        .map_err(|e| {
+            TransferError::new(
+                "IO",
+                if is_es() {
+                    format!("Error iniciando archivo: {e}")
+                } else {
+                    format!("Error starting file: {e}")
+                },
+            )
+        })?;
 
         let mut file_bytes = offset;
         if item.is_stdin {
@@ -1255,7 +1488,10 @@ pub async fn attach_sender_with_stdin_claim(
                 {
                     return Err(TransferError::new(
                         "BUSY",
-                        "El flujo de stdin ya está siendo entregado a otro receptor.",
+                        t(
+                            "The stdin stream is already being delivered to another receiver.",
+                            "El flujo de stdin ya está siendo entregado a otro receptor.",
+                        ),
                     ));
                 }
                 claim
@@ -1264,10 +1500,16 @@ pub async fn attach_sender_with_stdin_claim(
             }
             let mut stdin = tokio::io::stdin();
             loop {
-                let n = stdin
-                    .read(&mut buf)
-                    .await
-                    .map_err(|e| TransferError::new("IO", format!("Error leyendo stdin: {e}")))?;
+                let n = stdin.read(&mut buf).await.map_err(|e| {
+                    TransferError::new(
+                        "IO",
+                        if is_es() {
+                            format!("Error leyendo stdin: {e}")
+                        } else {
+                            format!("Error reading stdin: {e}")
+                        },
+                    )
+                })?;
                 if n == 0 {
                     break;
                 }
@@ -1275,7 +1517,16 @@ pub async fn attach_sender_with_stdin_claim(
                 hasher.update(&buf[..n]);
                 write_data_frame(&mut stream, &cipher, &buf[..n])
                     .await
-                    .map_err(|e| TransferError::new("IO", format!("Error enviando datos: {e}")))?;
+                    .map_err(|e| {
+                        TransferError::new(
+                            "IO",
+                            if is_es() {
+                                format!("Error enviando datos: {e}")
+                            } else {
+                                format!("Error sending data: {e}")
+                            },
+                        )
+                    })?;
                 file_bytes += n as u64;
                 sent_total += n as u64;
                 if let Some(cb) = &mut on_progress {
@@ -1290,7 +1541,16 @@ pub async fn attach_sender_with_stdin_claim(
                 hasher.update(chunk);
                 write_data_frame(&mut stream, &cipher, chunk)
                     .await
-                    .map_err(|e| TransferError::new("IO", format!("Error enviando datos: {e}")))?;
+                    .map_err(|e| {
+                        TransferError::new(
+                            "IO",
+                            if is_es() {
+                                format!("Error enviando datos: {e}")
+                            } else {
+                                format!("Error sending data: {e}")
+                            },
+                        )
+                    })?;
                 file_bytes += chunk.len() as u64;
                 sent_total += chunk.len() as u64;
                 if let Some(cb) = &mut on_progress {
@@ -1304,19 +1564,39 @@ pub async fn attach_sender_with_stdin_claim(
                 }
             }
         } else if let Some(fs_path) = &item.fs_path {
-            let mut f = File::open(fs_path)
-                .await
-                .map_err(|e| TransferError::new("IO", format!("No se pudo abrir archivo: {e}")))?;
+            let mut f = File::open(fs_path).await.map_err(|e| {
+                TransferError::new(
+                    "IO",
+                    if is_es() {
+                        format!("No se pudo abrir archivo: {e}")
+                    } else {
+                        format!("Could not open file: {e}")
+                    },
+                )
+            })?;
             if offset > 0 {
-                f.seek(SeekFrom::Start(offset))
-                    .await
-                    .map_err(|e| TransferError::new("IO", format!("Error buscando offset: {e}")))?;
+                f.seek(SeekFrom::Start(offset)).await.map_err(|e| {
+                    TransferError::new(
+                        "IO",
+                        if is_es() {
+                            format!("Error buscando offset: {e}")
+                        } else {
+                            format!("Error seeking offset: {e}")
+                        },
+                    )
+                })?;
             }
             loop {
-                let n = f
-                    .read(&mut buf)
-                    .await
-                    .map_err(|e| TransferError::new("IO", format!("Error leyendo archivo: {e}")))?;
+                let n = f.read(&mut buf).await.map_err(|e| {
+                    TransferError::new(
+                        "IO",
+                        if is_es() {
+                            format!("Error leyendo archivo: {e}")
+                        } else {
+                            format!("Error reading file: {e}")
+                        },
+                    )
+                })?;
                 if n == 0 {
                     break;
                 }
@@ -1324,7 +1604,16 @@ pub async fn attach_sender_with_stdin_claim(
                 hasher.update(&buf[..n]);
                 write_data_frame(&mut stream, &cipher, &buf[..n])
                     .await
-                    .map_err(|e| TransferError::new("IO", format!("Error enviando datos: {e}")))?;
+                    .map_err(|e| {
+                        TransferError::new(
+                            "IO",
+                            if is_es() {
+                                format!("Error enviando datos: {e}")
+                            } else {
+                                format!("Error sending data: {e}")
+                            },
+                        )
+                    })?;
                 file_bytes += n as u64;
                 sent_total += n as u64;
                 if let Some(cb) = &mut on_progress {
@@ -1346,7 +1635,16 @@ pub async fn attach_sender_with_stdin_claim(
             &json!({ "k": "end", "index": idx, "sha256": sha_hex }),
         )
         .await
-        .map_err(|e| TransferError::new("IO", format!("Error finalizando archivo: {e}")))?;
+        .map_err(|e| {
+            TransferError::new(
+                "IO",
+                if is_es() {
+                    format!("Error finalizando archivo: {e}")
+                } else {
+                    format!("Error finalizing file: {e}")
+                },
+            )
+        })?;
 
         delivered_files.push(ReceivedFile {
             name: item.entry.name.clone(),
@@ -1359,7 +1657,16 @@ pub async fn attach_sender_with_stdin_claim(
 
     write_control_frame(&mut stream, &cipher, &json!({ "k": "done" }))
         .await
-        .map_err(|e| TransferError::new("IO", format!("Error enviando cierre: {e}")))?;
+        .map_err(|e| {
+            TransferError::new(
+                "IO",
+                if is_es() {
+                    format!("Error enviando cierre: {e}")
+                } else {
+                    format!("Error sending close frame: {e}")
+                },
+            )
+        })?;
     let _ = stream.shutdown().await;
     let mut drain_buf = [0u8; 16];
     let _ = timeout(Duration::from_millis(2000), stream.read(&mut drain_buf)).await;
@@ -1378,20 +1685,28 @@ pub async fn attach_sender_with_stdin_claim(
 }
 
 pub fn parse_manifest_entries(val: &Value) -> Result<Vec<FileEntry>, TransferError> {
-    let arr = val
-        .as_array()
-        .ok_or_else(|| TransferError::new("PROTOCOL_ERROR", "Manifiesto inválido"))?;
+    let arr = val.as_array().ok_or_else(|| {
+        TransferError::new("PROTOCOL_ERROR", t("Invalid manifest", "Manifiesto inválido"))
+    })?;
     let mut entries = Vec::with_capacity(arr.len());
     for item in arr {
         let name = item
             .get("name")
             .and_then(|v| v.as_str())
             .map(str::to_string)
-            .ok_or_else(|| TransferError::new("UNSAFE_NAME", "Entrada sin nombre válido"))?;
+            .ok_or_else(|| {
+                TransferError::new(
+                    "UNSAFE_NAME",
+                    t("Entry missing a valid name", "Entrada sin nombre válido"),
+                )
+            })?;
         let size = match item.get("size") {
             None | Some(Value::Null) => None,
             Some(v) => Some(v.as_u64().ok_or_else(|| {
-                TransferError::new("PROTOCOL_ERROR", "Tamaño inválido en manifiesto")
+                TransferError::new(
+                    "PROTOCOL_ERROR",
+                    t("Invalid size in manifest", "Tamaño inválido en manifiesto"),
+                )
             })?),
         };
         let path = item
@@ -1430,9 +1745,9 @@ async fn open_start_sink(
     received_total: &mut u64,
     on_resume: &mut Option<ResumeNoticeFn>,
 ) -> Result<StartSinkOutcome, TransferError> {
-    let target = targets
-        .get(&idx)
-        .ok_or_else(|| TransferError::new("PROTOCOL_ERROR", "Índice inesperado"))?;
+    let target = targets.get(&idx).ok_or_else(|| {
+        TransferError::new("PROTOCOL_ERROR", t("Unexpected index", "Índice inesperado"))
+    })?;
 
     let resume_offset = if req_offset > 0 && target.resume_from == Some(req_offset) {
         *resumed_bytes += req_offset;
@@ -1481,10 +1796,11 @@ async fn prepare_receive(
             .iter()
             .map(|e| e.path.clone().unwrap_or_else(|| e.name.clone()))
             .collect();
-        return Err(
-            TransferError::new("NOTHING_SELECTED", "Ningún archivo coincide con --only")
-                .with_available(available),
-        );
+        return Err(TransferError::new(
+            "NOTHING_SELECTED",
+            t("No files match --only", "Ningún archivo coincide con --only"),
+        )
+        .with_available(available));
     }
 
     let target_indices: Vec<usize> = match &picked {
@@ -1494,7 +1810,10 @@ async fn prepare_receive(
     if opts.single_file_only && target_indices.len() > 1 {
         return Err(TransferError::new(
             "STDOUT_MULTI",
-            "--stdout solo admite un archivo por envío (usa --only para elegir uno).",
+            t(
+                "--stdout only supports a single file per transfer (use --only to pick one).",
+                "--stdout solo admite un archivo por envío (usa --only para elegir uno).",
+            ),
         ));
     }
 
@@ -1558,49 +1877,70 @@ pub async fn receive_files(
         Ok(res) => res?.ok_or_else(|| {
             TransferError::new(
                 "CANCELLED",
-                "El emisor cerró la conexión o rechazó la transferencia.",
+                t(
+                    "Sender closed the connection or rejected the transfer.",
+                    "El emisor cerró la conexión o rechazó la transferencia.",
+                ),
             )
         })?,
         Err(_) => {
             return Err(TransferError::new(
                 "TIMEOUT",
-                "Tiempo de espera agotado esperando el manifiesto del emisor.",
+                t(
+                    "Timed out waiting for manifest from sender.",
+                    "Tiempo de espera agotado esperando el manifiesto del emisor.",
+                ),
             ));
         }
     };
     let DecodedFrame::Control(manifest_msg) = first else {
         return Err(TransferError::new(
             "PROTOCOL_ERROR",
-            "Se esperaba el manifiesto inicial",
+            t(
+                "Expected initial manifest",
+                "Se esperaba el manifiesto inicial",
+            ),
         ));
     };
-    // Aceptar manifiestos sin campo "k" (Node/v0.12) y rechazar cualquier otro tipo explícito.
+    // Accept manifests without a "k" field (Node/v0.12) and reject any other explicit type.
     if let Some(k) = manifest_msg.get("k").and_then(|v| v.as_str())
         && k != "manifest"
     {
         return Err(TransferError::new(
             "PROTOCOL_ERROR",
-            "Primera trama inválida: se esperaba el manifiesto de archivos.",
+            t(
+                "Invalid first frame: expected file manifest.",
+                "Primera trama inválida: se esperaba el manifiesto de archivos.",
+            ),
         ));
     }
 
     let remote_v = manifest_msg.get("v").and_then(|v| v.as_u64());
     if remote_v != Some(PROTOCOL_VERSION as u64) {
+        let rv = remote_v
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "0".to_string());
         return Err(TransferError::new(
             "PROTOCOL_VERSION",
-            format!(
-                "Versión de protocolo incompatible (emisor: {}, local: {PROTOCOL_VERSION}).",
-                remote_v
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "0".to_string())
-            ),
+            if is_es() {
+                format!(
+                    "Versión de protocolo incompatible (emisor: {rv}, local: {PROTOCOL_VERSION})."
+                )
+            } else {
+                format!(
+                    "Incompatible protocol version (sender: {rv}, local: {PROTOCOL_VERSION})."
+                )
+            },
         ));
     }
 
     if !manifest_msg.get("files").is_some_and(|v| v.is_array()) {
         return Err(TransferError::new(
             "PROTOCOL_ERROR",
-            "El primer marco del emisor no es el manifiesto de archivos.",
+            t(
+                "First frame from sender is not a file manifest.",
+                "El primer marco del emisor no es el manifiesto de archivos.",
+            ),
         ));
     }
 
@@ -1611,7 +1951,10 @@ pub async fn receive_files(
     if let Some(gate) = on_sas
         && !gate(&manifest, &sas).await
     {
-        return Err(TransferError::new("CANCELLED", "Cancelado por el usuario"));
+        return Err(TransferError::new(
+            "CANCELLED",
+            t("Cancelled by user", "Cancelado por el usuario"),
+        ));
     }
 
     let PreparedReceive {
@@ -1632,7 +1975,16 @@ pub async fn receive_files(
     }
     write_control_frame(&mut stream, &cipher, &ready)
         .await
-        .map_err(|e| TransferError::new("IO", format!("Error enviando 'ready': {e}")))?;
+        .map_err(|e| {
+            TransferError::new(
+                "IO",
+                if is_es() {
+                    format!("Error enviando 'ready': {e}")
+                } else {
+                    format!("Error sending 'ready': {e}")
+                },
+            )
+        })?;
 
     receive_tcp_loop(
         &manifest,
@@ -1684,7 +2036,10 @@ async fn receive_tcp_loop(
                 }
                 return Err(TransferError::new(
                     "TIMEOUT",
-                    "Tiempo de espera agotado esperando datos del emisor",
+                    t(
+                        "Timed out waiting for data from sender",
+                        "Tiempo de espera agotado esperando datos del emisor",
+                    ),
                 )
                 .with_resumable(part_bytes));
             }
@@ -1698,7 +2053,10 @@ async fn receive_tcp_loop(
                 }
                 return Err(TransferError::new(
                     "TRUNCATED",
-                    "Conexión cerrada antes de completar la transferencia",
+                    t(
+                        "Connection closed before completing the transfer",
+                        "Conexión cerrada antes de completar la transferencia",
+                    ),
                 )
                 .with_resumable(part_bytes));
             }
@@ -1718,14 +2076,21 @@ async fn receive_tcp_loop(
                         sink.abort().await;
                         return Err(TransferError::new(
                             "PROTOCOL_ERROR",
-                            "Nuevo archivo iniciado antes de cerrar el anterior",
+                            t(
+                                "New file started before closing the previous one",
+                                "Nuevo archivo iniciado antes de cerrar el anterior",
+                            ),
                         ));
                     }
                     let idx = msg
                         .get("index")
                         .and_then(|v| v.as_u64())
-                        .ok_or_else(|| TransferError::new("PROTOCOL_ERROR", "start sin índice"))?
-                        as usize;
+                        .ok_or_else(|| {
+                            TransferError::new(
+                                "PROTOCOL_ERROR",
+                                t("start missing index", "start sin índice"),
+                            )
+                        })? as usize;
                     let req_offset = msg.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
                     let outcome = open_start_sink(
                         idx,
@@ -1746,7 +2111,10 @@ async fn receive_tcp_loop(
                     let Some((idx, sink)) = current.take() else {
                         return Err(TransferError::new(
                             "PROTOCOL_ERROR",
-                            "'end' recibido sin archivo abierto",
+                            t(
+                                "Received 'end' with no open file",
+                                "'end' recibido sin archivo abierto",
+                            ),
                         ));
                     };
                     let expected_sha = msg.get("sha256").and_then(|v| v.as_str()).unwrap_or("");
@@ -1757,7 +2125,17 @@ async fn receive_tcp_loop(
                         sink.abort().await;
                         return Err(TransferError::new(
                             "TRUNCATED",
-                            format!("El tamaño recibido para {} no coincide con el esperado", entry.name),
+                            if is_es() {
+                                format!(
+                                    "El tamaño recibido para {} no coincide con el esperado",
+                                    entry.name
+                                )
+                            } else {
+                                format!(
+                                    "Received size for {} does not match expected size",
+                                    entry.name
+                                )
+                            },
                         ));
                     }
                     let final_path = sink.final_path.clone();
@@ -1777,26 +2155,35 @@ async fn receive_tcp_loop(
                         sink.abort().await;
                         return Err(TransferError::new(
                             "TRUNCATED",
-                            "Transferencia cerrada antes de finalizar el último archivo",
+                            t(
+                                "Transfer closed before finalizing the last file",
+                                "Transferencia cerrada antes de finalizar el último archivo",
+                            ),
                         ));
                     }
                     if completed_set.len() != target_indices.len() {
                         return Err(TransferError::new(
                             "TRUNCATED",
-                            "Faltan archivos seleccionados en la transferencia",
+                            t(
+                                "Missing selected files in transfer",
+                                "Faltan archivos seleccionados en la transferencia",
+                            ),
                         ));
                     }
                     break;
                 }
                 _ => {
-                    // Compatibilidad hacia adelante (docs/COMPATIBILITY.md): marcos `k` futuros se ignoran.
+                    // Forward compatibility (docs/COMPATIBILITY.md): ignore unknown future `k` frames.
                 }
             },
             DecodedFrame::Data(bytes) => {
                 let Some((_, ref mut sink)) = current else {
                     return Err(TransferError::new(
                         "PROTOCOL_ERROR",
-                        "Datos recibidos sin cabecera 'start'",
+                        t(
+                            "Received data without a 'start' header",
+                            "Datos recibidos sin cabecera 'start'",
+                        ),
                     ));
                 };
                 throttle.take(bytes.len()).await;
@@ -1907,7 +2294,10 @@ pub async fn receive_from_relay(
                 };
                 return Err(TransferError::new(
                     "TRUNCATED",
-                    "El servidor o el emisor cerraron la conexión Relay",
+                    t(
+                        "Server or sender closed the Relay connection",
+                        "El servidor o el emisor cerraron la conexión Relay",
+                    ),
                 )
                 .with_resumable(part_bytes));
             }
@@ -1917,10 +2307,16 @@ pub async fn receive_from_relay(
                 } else {
                     0
                 };
-                fail_with(ws_sender, "Tiempo de espera agotado en Relay");
+                fail_with(
+                    ws_sender,
+                    t("Relay timed out", "Tiempo de espera agotado en Relay"),
+                );
                 return Err(TransferError::new(
                     "TIMEOUT",
-                    "Sin actividad del emisor durante 60 segundos.",
+                    t(
+                        "No activity from sender for 60 seconds.",
+                        "Sin actividad del emisor durante 60 segundos.",
+                    ),
                 )
                 .with_resumable(part_bytes));
             }
@@ -1935,7 +2331,10 @@ pub async fn receive_from_relay(
                 };
                 return Err(TransferError::new(
                     "TRUNCATED",
-                    "Conexión Relay cerrada antes de completar la recepción",
+                    t(
+                        "Relay connection closed before completing the transfer",
+                        "Conexión Relay cerrada antes de completar la recepción",
+                    ),
                 )
                 .with_resumable(part_bytes));
             }
@@ -1948,19 +2347,34 @@ pub async fn receive_from_relay(
                         } else {
                             0
                         };
-                        fail_with(ws_sender, "Error de descifrado AES-GCM");
+                        fail_with(
+                            ws_sender,
+                            t("AES-GCM decryption error", "Error de descifrado AES-GCM"),
+                        );
                         return Err(TransferError::new(
                             "BAD_CODE",
-                            "El código no coincide o un paquete Relay fue adulterado.",
+                            t(
+                                "Code does not match or a Relay packet was tampered with.",
+                                "El código no coincide o un paquete Relay fue adulterado.",
+                            ),
                         )
                         .with_resumable(part_bytes));
                     }
                 };
                 let Some((_, ref mut sink)) = current else {
-                    fail_with(ws_sender, "Paquete binario fuera de secuencia");
+                    fail_with(
+                        ws_sender,
+                        t(
+                            "Out-of-sequence binary packet",
+                            "Paquete binario fuera de secuencia",
+                        ),
+                    );
                     return Err(TransferError::new(
                         "PROTOCOL_ERROR",
-                        "Datos Relay recibidos sin 'cli-start'",
+                        t(
+                            "Received Relay data without 'cli-start'",
+                            "Datos Relay recibidos sin 'cli-start'",
+                        ),
                     ));
                 };
                 throttle.take(plain.len()).await;
@@ -2020,7 +2434,10 @@ pub async fn receive_from_relay(
                             let Some(boxed) = data.get("box").and_then(|v| v.as_str()) else {
                                 return Err(TransferError::new(
                                     "PROTOCOL_ERROR",
-                                    "Sobre cli-sealed sin contenido",
+                                    t(
+                                        "Empty cli-sealed envelope",
+                                        "Sobre cli-sealed sin contenido",
+                                    ),
                                 ));
                             };
                             match unseal_frame(boxed, key) {
@@ -2034,7 +2451,10 @@ pub async fn receive_from_relay(
                                     fail_with(ws_sender, "BAD_CODE");
                                     return Err(TransferError::new(
                                         "BAD_CODE",
-                                        "No se pudo descifrar el control Relay.",
+                                        t(
+                                            "Could not decrypt Relay control message.",
+                                            "No se pudo descifrar el control Relay.",
+                                        ),
                                     )
                                     .with_resumable(part_bytes));
                                 }
@@ -2048,7 +2468,12 @@ pub async fn receive_from_relay(
                             let m = data
                                 .get("message")
                                 .and_then(|v| v.as_str())
-                                .unwrap_or("El emisor canceló la transferencia.");
+                                .unwrap_or_else(|| {
+                                    t(
+                                        "Sender cancelled the transfer.",
+                                        "El emisor canceló la transferencia.",
+                                    )
+                                });
                             return Err(TransferError::new("CANCELLED", m).with_resumable(part_bytes));
                         } else {
                             continue;
@@ -2056,22 +2481,28 @@ pub async fn receive_from_relay(
 
                         match inner.get("type").and_then(|v| v.as_str()) {
                             Some("cli-wait") => {
-                                // Rearma el temporizador de inactividad mientras el emisor verifica un .part grande.
+                                // Resets idle timeout while sender verifies a large .part file.
                             }
                             Some("cli-start") => {
                                 if let Some((_, sink)) = current.take() {
                                     sink.abort().await;
-                                    fail_with(ws_sender, "cli-start antes de cli-end");
+                                    fail_with(ws_sender, "cli-start before cli-end");
                                     return Err(TransferError::new(
                                         "PROTOCOL_ERROR",
-                                        "Nuevo archivo iniciado antes de cerrar el anterior",
+                                        t(
+                                            "New file started before closing the previous one",
+                                            "Nuevo archivo iniciado antes de cerrar el anterior",
+                                        ),
                                     ));
                                 }
                                 let idx = inner
                                     .get("index")
                                     .and_then(|v| v.as_u64())
                                     .ok_or_else(|| {
-                                        TransferError::new("PROTOCOL_ERROR", "cli-start sin index")
+                                        TransferError::new(
+                                            "PROTOCOL_ERROR",
+                                            t("cli-start missing index", "cli-start sin index"),
+                                        )
                                     })? as usize;
                                 let req_offset =
                                     inner.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -2101,7 +2532,10 @@ pub async fn receive_from_relay(
                                 let Some((idx, sink)) = current.take() else {
                                     return Err(TransferError::new(
                                         "PROTOCOL_ERROR",
-                                        "cli-end sin archivo abierto",
+                                        t(
+                                            "cli-end with no open file",
+                                            "cli-end sin archivo abierto",
+                                        ),
                                     ));
                                 };
                                 let expected_sha =
@@ -2111,10 +2545,17 @@ pub async fn receive_from_relay(
                                     && sink.bytes_written != exp_size
                                 {
                                     sink.abort().await;
-                                    fail_with(ws_sender, "Tamaño recibido incorrecto");
+                                    fail_with(
+                                        ws_sender,
+                                        t("Incorrect received size", "Tamaño recibido incorrecto"),
+                                    );
                                     return Err(TransferError::new(
                                         "TRUNCATED",
-                                        format!("Tamaño incorrecto para {}", entry.name),
+                                        if is_es() {
+                                            format!("Tamaño incorrecto para {}", entry.name)
+                                        } else {
+                                            format!("Incorrect size for {}", entry.name)
+                                        },
                                     ));
                                 }
                                 let final_path = sink.final_path.clone();
@@ -2138,17 +2579,26 @@ pub async fn receive_from_relay(
                             Some("cli-done") => {
                                 if let Some((_, sink)) = current.take() {
                                     sink.abort().await;
-                                    fail_with(ws_sender, "cli-done prematuro");
+                                    fail_with(ws_sender, "premature cli-done");
                                     return Err(TransferError::new(
                                         "TRUNCATED",
-                                        "cli-done antes de cerrar el archivo actual",
+                                        t(
+                                            "cli-done received before closing the current file",
+                                            "cli-done antes de cerrar el archivo actual",
+                                        ),
                                     ));
                                 }
                                 if completed_set.len() != target_indices.len() {
-                                    fail_with(ws_sender, "Transferencia incompleta");
+                                    fail_with(
+                                        ws_sender,
+                                        t("Incomplete transfer", "Transferencia incompleta"),
+                                    );
                                     return Err(TransferError::new(
                                         "TRUNCATED",
-                                        "Faltan archivos en la transferencia Relay",
+                                        t(
+                                            "Missing files in Relay transfer",
+                                            "Faltan archivos en la transferencia Relay",
+                                        ),
                                     ));
                                 }
                                 if received_total > last_ack {

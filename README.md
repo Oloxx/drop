@@ -245,10 +245,11 @@ drop config                                  # interactive menu to toggle & edit
 drop config init                             # step-by-step initial setup wizard
 drop config show                             # display active settings and their origin (config / env / default)
 drop config set out ~/Downloads              # save a single preference (also: get, unset, reset, path)
+drop config set lang es                      # switch CLI language (en by default, or es; also DROP_LANG / --lang)
 ```
 
 * Saved to `%APPDATA%\drop\config.json` (Windows) or `$XDG_CONFIG_HOME/drop/config.json` / `~/.config/drop/config.json` (Linux/macOS); override path with `DROP_CONFIG` or `DROP_CONFIG_DIR`.
-* Precedence is strictly **CLI flags > environment variables (`DROP_SERVER`, `DROP_NO_AUTO_UPDATE`) > `config.json` > built-in defaults**. Override saved preferences on any command with `--no-config`, `--no-once`, `--no-yes`, `--qr`, `--no-overwrite`, `--resume`, `--no-relay`, `--no-expire`, `--no-direct-only`, or `--limit 0`.
+* Precedence is strictly **CLI flags > environment variables (`DROP_LANG`, `DROP_SERVER`, `DROP_NO_AUTO_UPDATE`) > `config.json` > built-in defaults**. Override saved preferences on any command with `--lang`, `--no-config`, `--no-once`, `--no-yes`, `--qr`, `--no-overwrite`, `--resume`, `--no-relay`, `--no-expire`, `--no-direct-only`, or `--limit 0`.
 
 #### Standalone Server, Speed Test & Integrity Check
 

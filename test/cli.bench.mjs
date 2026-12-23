@@ -49,7 +49,7 @@ let token = null;
 sender.stdout.on('data', (d) => {
   const clean = stripAnsi(d.toString());
   // console.log('[SENDER]', clean);
-  const match = clean.match(/Código:\s+([a-zA-Z0-9_-]+)/);
+  const match = clean.match(/Code:\s+([a-zA-Z0-9_-]+)/);
   if (match && !token) {
     token = match[1];
     console.log(`Emisor listo con token: ${token}`);

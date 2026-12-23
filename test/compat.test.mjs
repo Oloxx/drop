@@ -99,7 +99,7 @@ test('TCP: el emisor CLI ignora campos y caps futuras en ready', { timeout: 30_0
   const sender = spawnCli(['send', src, '--server', srv.http, '--yes', '--no-qr', '--once']);
   t.after(() => sender.kill());
 
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
   const roomId = code.slice(0, 4);
   const key = deriveKey(code);
   const { control } = tcpFrames(key);

@@ -107,7 +107,7 @@ test('`drop serve` sirve web, cabeceras de seguridad, APIs y relay WebSocket ext
     { DROP_NO_LAN: '1' },
   );
   t.after(() => sender.kill());
-  const codeMatch = await sender.waitFor(/Código:\s+(\d{4}-[a-z]+-[a-z]+-[a-z]+-[a-z]+)/);
+  const codeMatch = await sender.waitFor(/Code:\s+(\d{4}-[a-z]+-[a-z]+-[a-z]+-[a-z]+)/);
 
   const recver = spawnCli(
     ['recv', codeMatch[1], '--server', baseHttp, '--relay', '--yes', '-o', outDir],
@@ -135,12 +135,12 @@ test('`drop serve` informa de puerto ocupado y host inválido sin volcar trazas'
   const conflict = spawnCli(['serve', '-H', '127.0.0.1', '-p', String(busyPort)]);
   t.after(() => conflict.kill());
   assert.equal(await conflict.exited, 1, conflict.output());
-  assert.match(conflict.output(), /ya está en uso/);
+  assert.match(conflict.output(), /already in use/);
 
   const badHost = spawnCli(['serve', '--host', 'host-no-valido']);
   t.after(() => badHost.kill());
   assert.equal(await badHost.exited, 1, badHost.output());
-  assert.match(badHost.output(), /no válida/);
+  assert.match(badHost.output(), /Invalid listen address/);
 });
 
 test('`drop serve -h` funciona independientemente de Node', () => {

@@ -299,7 +299,7 @@ test('web -> CLI: un drop recv cortado sigue desde su .part', { skip: !CHROME &&
   // 2. El mismo comando: pide el prefijo, el emisor web lo acepta y sigue.
   const second = runCli(['recv', code, '--server', srv.http, '-o', out]);
   assert.equal(await second.exited, 0, `el segundo intento falló:\n${second.out}`);
-  assert.match(second.out, /Reanudando grande\.bin desde/);
+  assert.match(second.out, /Resuming grande\.bin from/);
   assert.equal(sha256(fs.readFileSync(path.join(out, 'grande.bin'))), sha256(body));
   assert.equal(fs.existsSync(part), false, 'el .part pasa a ser el archivo');
   await sender.waitForFunction(
@@ -491,16 +491,16 @@ test('web: lotes de archivos bajan en streaming como .zip', { skip: !CHROME && !
     const { cliSpawnTarget } = await import('./helpers.mjs');
     const [cliCmd, cliArgs] = cliSpawnTarget(['send', src, '--server', srv.http, '--relay', '--no-qr']);
     const cli = spawn(cliCmd, cliArgs,
-      { env: { ...process.env, DROP_NO_UPNP: '1' } });
+      { env: { ...process.env, DROP_NO_UPNP: '1', DROP_NO_CONFIG: '1', DROP_LANG: '' } });
     t.after(() => cli.kill('SIGKILL'));
     let out = '';
     cli.stdout.on('data', (d) => { out += String(d).replace(/\x1b\[[0-9;]*m/g, ''); });
     const t0 = Date.now();
-    while (!/Enlace:\s+\S+/.test(out)) {
+    while (!/Link:\s+\S+/.test(out)) {
       assert.ok(Date.now() - t0 < 20_000, out);
       await new Promise((r) => setTimeout(r, 100));
     }
-    const cliLink = out.match(/Enlace:\s+(\S+)/)[1];
+    const cliLink = out.match(/Link:\s+(\S+)/)[1];
 
     const receiver = await context.newPage();
     const downloaded = new Promise((resolve) => receiver.on('download', resolve));

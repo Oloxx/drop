@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{is_es, t};
 use crate::ui::{BOLD, CYAN, DIM, GREEN, RED, RESET};
 #[cfg(windows)]
 use crate::ui::YELLOW;
@@ -155,7 +156,13 @@ pub fn add_dir_to_windows_registry_path(dir_str: &str) -> Result<bool, String> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (env_key, _) = hkcu
         .create_subkey("Environment")
-        .map_err(|e| format!("No se pudo abrir HKCU\\Environment: {e}"))?;
+        .map_err(|e| {
+            if is_es() {
+                format!("No se pudo abrir HKCU\\Environment: {e}")
+            } else {
+                format!("Could not open HKCU\\Environment: {e}")
+            }
+        })?;
     let env_rw = hkcu
         .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)
         .unwrap_or(env_key);
@@ -188,7 +195,13 @@ pub fn add_dir_to_windows_registry_path(dir_str: &str) -> Result<bool, String> {
     };
     env_rw
         .set_raw_value("Path", &val)
-        .map_err(|e| format!("No se pudo escribir Path en el registro: {e}"))?;
+        .map_err(|e| {
+            if is_es() {
+                format!("No se pudo escribir Path en el registro: {e}")
+            } else {
+                format!("Could not write Path to registry: {e}")
+            }
+        })?;
     broadcast_env_change();
     Ok(true)
 }
@@ -231,7 +244,13 @@ pub fn remove_dir_from_windows_registry_path(dir_str: &str) -> Result<bool, Stri
     };
     env_rw
         .set_raw_value("Path", &val)
-        .map_err(|e| format!("No se pudo actualizar Path en el registro: {e}"))?;
+        .map_err(|e| {
+            if is_es() {
+                format!("No se pudo actualizar Path en el registro: {e}")
+            } else {
+                format!("Could not update Path in registry: {e}")
+            }
+        })?;
     broadcast_env_change();
     Ok(true)
 }
@@ -303,8 +322,13 @@ fn posix_rc_files(home: &Path) -> Vec<PathBuf> {
 
 fn copy_binary_into_place(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            if is_es() {
+                format!("No se pudo crear {}: {e}", parent.display())
+            } else {
+                format!("Could not create {}: {e}", parent.display())
+            }
+        })?;
     }
     cleanup_old_binary(dst);
 
@@ -314,7 +338,13 @@ fn copy_binary_into_place(src: &Path, dst: &Path) -> Result<(), String> {
     }
 
     let tmp = dst.with_file_name(format!(".drop-install-{}.tmp", std::process::id()));
-    fs::copy(src, &tmp).map_err(|e| format!("No se pudo copiar el ejecutable: {e}"))?;
+    fs::copy(src, &tmp).map_err(|e| {
+        if is_es() {
+            format!("No se pudo copiar el ejecutable: {e}")
+        } else {
+            format!("Could not copy executable: {e}")
+        }
+    })?;
 
     #[cfg(unix)]
     {
@@ -335,7 +365,11 @@ fn copy_binary_into_place(src: &Path, dst: &Path) -> Result<(), String> {
                 let _ = fs::rename(&old, dst);
             }
             let _ = fs::remove_file(&tmp);
-            return Err(format!("No se pudo instalar en {}: {e}", dst.display()));
+            return Err(if is_es() {
+                format!("No se pudo instalar en {}: {e}", dst.display())
+            } else {
+                format!("Could not install to {}: {e}", dst.display())
+            });
         }
         if had_old {
             let _ = fs::remove_file(&old);
@@ -346,7 +380,11 @@ fn copy_binary_into_place(src: &Path, dst: &Path) -> Result<(), String> {
     {
         if let Err(e) = fs::rename(&tmp, dst) {
             let _ = fs::remove_file(&tmp);
-            return Err(format!("No se pudo instalar en {}: {e}", dst.display()));
+            return Err(if is_es() {
+                format!("No se pudo instalar en {}: {e}", dst.display())
+            } else {
+                format!("Could not install to {}: {e}", dst.display())
+            });
         }
     }
 
@@ -355,7 +393,13 @@ fn copy_binary_into_place(src: &Path, dst: &Path) -> Result<(), String> {
 
 pub fn run_install(interactive_pause: bool) -> i32 {
     let Ok(exec_path) = env::current_exe() else {
-        eprintln!("\n  {RED}✖ No se pudo localizar el binario actual.{RESET}\n");
+        eprintln!(
+            "\n  {RED}✖ {}{RESET}\n",
+            t(
+                "Could not locate the current binary.",
+                "No se pudo localizar el binario actual.",
+            )
+        );
         return 1;
     };
     let dir = install_dir();
@@ -369,10 +413,17 @@ pub fn run_install(interactive_pause: bool) -> i32 {
         }
         return 1;
     }
-    println!(
-        "  {GREEN}✔ {BOLD}drop{RESET}{GREEN} instalado en {CYAN}{}{RESET}",
-        target.display()
-    );
+    if is_es() {
+        println!(
+            "  {GREEN}✔ {BOLD}drop{RESET}{GREEN} instalado en {CYAN}{}{RESET}",
+            target.display()
+        );
+    } else {
+        println!(
+            "  {GREEN}✔ {BOLD}drop{RESET}{GREEN} installed to {CYAN}{}{RESET}",
+            target.display()
+        );
+    }
 
     let dir_str = dir.to_string_lossy().to_string();
     let skip_sys_path = env::var_os("DROP_INSTALL_DIR").is_some_and(|v| !v.is_empty());
@@ -386,7 +437,7 @@ pub fn run_install(interactive_pause: bool) -> i32 {
                     path_added = added;
                 }
                 Err(err) => {
-                    println!("  {YELLOW}Aviso: {err}{RESET}");
+                    println!("  {YELLOW}{}: {err}{RESET}", t("Warning", "Aviso"));
                 }
             }
         }
@@ -406,19 +457,41 @@ pub fn run_install(interactive_pause: bool) -> i32 {
     }
 
     if path_added {
-        println!(
-            "  {GREEN}✔ Añadido al PATH del usuario ({dir_str}){RESET}"
-        );
-        println!("  {DIM}Abre una terminal nueva para usar `drop` desde cualquier carpeta.{RESET}");
+        if is_es() {
+            println!("  {GREEN}✔ Añadido al PATH del usuario ({dir_str}){RESET}");
+            println!(
+                "  {DIM}Abre una terminal nueva para usar `drop` desde cualquier carpeta.{RESET}"
+            );
+        } else {
+            println!("  {GREEN}✔ Added to user PATH ({dir_str}){RESET}");
+            println!(
+                "  {DIM}Open a new terminal to use `drop` from any directory.{RESET}"
+            );
+        }
     } else {
-        println!("  {DIM}Ya está disponible en tu PATH.{RESET}");
+        println!(
+            "  {DIM}{}{RESET}",
+            t("Already available in your PATH.", "Ya está disponible en tu PATH.")
+        );
     }
-    println!("  {DIM}Prueba: drop --help  ·  Preferencias por defecto: drop config{RESET}\n");
+    println!(
+        "  {DIM}{}{RESET}\n",
+        t(
+            "Try: drop --help  ·  Default preferences: drop config",
+            "Prueba: drop --help  ·  Preferencias por defecto: drop config",
+        )
+    );
 
     let cfg_path = crate::config::config_file_path();
     let offer_wizard = io::stdin().is_terminal() && !skip_sys_path && !cfg_path.exists();
     if offer_wizard {
-        print!("  ¿Quieres configurar tus opciones por defecto ahora? (s/N): ");
+        print!(
+            "{}",
+            t(
+                "  Configure your default options now? (y/N): ",
+                "  ¿Quieres configurar tus opciones por defecto ahora? (s/N): ",
+            )
+        );
         let _ = io::stdout().flush();
         let mut line = String::new();
         if io::stdin().read_line(&mut line).is_ok() {
@@ -436,7 +509,7 @@ pub fn run_install(interactive_pause: bool) -> i32 {
 }
 
 fn pause_for_enter() {
-    print!("  Pulsa Enter para salir...");
+    print!("{}", t("  Press Enter to exit...", "  Pulsa Enter para salir..."));
     let _ = io::stdout().flush();
     let mut line = String::new();
     let _ = io::stdin().read_line(&mut line);

@@ -276,7 +276,7 @@ test('un DROP_RELAY_LIMIT ilegible desactiva el limite en vez de parar el relay'
   try {
     const health = await (await fetch(`${srv.http}/healthz`)).json();
     assert.equal(health.relay.limit, 0);
-    assert.match(srv.output(), /sin limite por sala/);
+    assert.match(srv.output(), /unlimited per room/);
   } finally {
     srv.stop();
   }

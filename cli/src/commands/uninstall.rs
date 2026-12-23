@@ -11,6 +11,7 @@ use crate::commands::install::{home_dir, remove_drop_path_lines};
 use crate::commands::install::{bin_name, cleanup_old_binary, install_dir, normalize_cmp_path};
 #[cfg(windows)]
 use crate::commands::install::remove_dir_from_windows_registry_path;
+use crate::i18n::{is_es, t};
 use crate::ui::{DIM, GREEN, RED, RESET, YELLOW};
 
 pub fn run_uninstall() -> i32 {
@@ -28,7 +29,7 @@ pub fn run_uninstall() -> i32 {
         {
             match remove_dir_from_windows_registry_path(&dir_str) {
                 Ok(changed) => removed_path = changed,
-                Err(err) => println!("  {YELLOW}Aviso: {err}{RESET}"),
+                Err(err) => println!("  {YELLOW}{}: {err}{RESET}", t("Warning", "Aviso")),
             }
         }
 
@@ -49,14 +50,24 @@ pub fn run_uninstall() -> i32 {
 
     println!();
     if removed_path {
-        println!("  {GREEN}✔ Eliminado del PATH del usuario.{RESET}");
+        println!(
+            "  {GREEN}✔ {}{RESET}",
+            t("Removed from user PATH.", "Eliminado del PATH del usuario.")
+        );
     }
 
     if !target.exists() {
-        println!(
-            "  {YELLOW}drop no estaba instalado en {}.{RESET}\n",
-            target.display()
-        );
+        if is_es() {
+            println!(
+                "  {YELLOW}drop no estaba instalado en {}.{RESET}\n",
+                target.display()
+            );
+        } else {
+            println!(
+                "  {YELLOW}drop was not installed at {}.{RESET}\n",
+                target.display()
+            );
+        }
         return 0;
     }
 
@@ -70,10 +81,17 @@ pub fn run_uninstall() -> i32 {
             let old = PathBuf::from(format!("{}.old", target.display()));
             let _ = fs::remove_file(&old);
             if let Err(e) = fs::rename(&target, &old) {
-                eprintln!(
-                    "  {RED}✖ No se pudo eliminar {}: {e}{RESET}\n",
-                    target.display()
-                );
+                if is_es() {
+                    eprintln!(
+                        "  {RED}✖ No se pudo eliminar {}: {e}{RESET}\n",
+                        target.display()
+                    );
+                } else {
+                    eprintln!(
+                        "  {RED}✖ Could not remove {}: {e}{RESET}\n",
+                        target.display()
+                    );
+                }
                 return 1;
             }
             // En Windows un binario en ejecucion se borra despues de salir mediante cmd.
@@ -97,27 +115,45 @@ pub fn run_uninstall() -> i32 {
     {
         let _ = running_self;
         if let Err(e) = fs::remove_file(&target) {
-            eprintln!(
-                "  {RED}✖ No se pudo eliminar {}: {e}{RESET}\n",
-                target.display()
-            );
+            if is_es() {
+                eprintln!(
+                    "  {RED}✖ No se pudo eliminar {}: {e}{RESET}\n",
+                    target.display()
+                );
+            } else {
+                eprintln!(
+                    "  {RED}✖ Could not remove {}: {e}{RESET}\n",
+                    target.display()
+                );
+            }
             return 1;
         }
         let _ = fs::remove_dir(&dir);
     }
 
-    println!(
-        "  {GREEN}✔ drop desinstalado ({}).{RESET}",
-        target.display()
-    );
+    if is_es() {
+        println!(
+            "  {GREEN}✔ drop desinstalado ({}).{RESET}",
+            target.display()
+        );
+    } else {
+        println!("  {GREEN}✔ drop uninstalled ({}).{RESET}", target.display());
+    }
 
     let cfg_path = crate::config::config_file_path();
     if cfg_path.exists() {
         if io::stdin().is_terminal() && !skip_sys_path {
-            print!(
-                "  ¿Eliminar también tu archivo de configuración ({})? (s/N): ",
-                cfg_path.display()
-            );
+            if is_es() {
+                print!(
+                    "  ¿Eliminar también tu archivo de configuración ({})? (s/N): ",
+                    cfg_path.display()
+                );
+            } else {
+                print!(
+                    "  Also remove your configuration file ({})? (y/N): ",
+                    cfg_path.display()
+                );
+            }
             let _ = io::stdout().flush();
             let mut line = String::new();
             if io::stdin().read_line(&mut line).is_ok()
@@ -127,22 +163,41 @@ pub fn run_uninstall() -> i32 {
                 )
             {
                 if crate::config::delete_config_at(&cfg_path).unwrap_or(false) {
-                    println!("  {GREEN}✔ Configuración eliminada.{RESET}");
+                    println!(
+                        "  {GREEN}✔ {}{RESET}",
+                        t("Configuration removed.", "Configuración eliminada.")
+                    );
                 }
-            } else {
+            } else if is_es() {
                 println!(
                     "  {DIM}Configuración conservada en {}. {RESET}",
                     cfg_path.display()
                 );
+            } else {
+                println!(
+                    "  {DIM}Configuration kept at {}. {RESET}",
+                    cfg_path.display()
+                );
             }
-        } else {
+        } else if is_es() {
             println!(
                 "  {DIM}Configuración conservada en {}. {RESET}",
+                cfg_path.display()
+            );
+        } else {
+            println!(
+                "  {DIM}Configuration kept at {}. {RESET}",
                 cfg_path.display()
             );
         }
     }
 
-    println!("  {DIM}Puede que necesites abrir una terminal nueva para refrescar el PATH.{RESET}\n");
+    println!(
+        "  {DIM}{}{RESET}\n",
+        t(
+            "You may need to open a new terminal to refresh your PATH.",
+            "Puede que necesites abrir una terminal nueva para refrescar el PATH.",
+        )
+    );
     0
 }

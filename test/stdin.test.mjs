@@ -59,11 +59,11 @@ function runCli(args, { stdin = 'ignore', env = {} } = {}) {
 test('drop send - con un archivo además es un error, y --name sin - también', async () => {
   const a = runCli(['send', '-', 'algo.txt'], { stdin: 'pipe' });
   assert.equal(await a.exited, 1);
-  assert.match(a.output, /no se puede combinar/);
+  assert.match(a.output, /cannot be combined/);
 
   const b = runCli(['send', 'algo.txt', '--name', 'x'], { stdin: 'pipe' });
   assert.equal(await b.exited, 1);
-  assert.match(b.output, /--name solo tiene sentido/);
+  assert.match(b.output, /--name is only valid/);
 });
 
 test('tubería completa por TCP: cat | drop send - ... y drop recv guarda el archivo con --name', { timeout: 60_000 }, async (t) => {
@@ -78,8 +78,8 @@ test('tubería completa por TCP: cat | drop send - ... y drop recv guarda el arc
   // aguantar la contrapresion de la tuberia sin leerla hasta que toque.
   sender.stdin.end(body);
 
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
-  assert.match(sender.output, /tamaño desconocido \(stdin\)/);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  assert.match(sender.output, /unknown size \(stdin\)/);
 
   const receiver = runCli(['recv', code, '--server', server.http, '-o', outDir]);
   t.after(() => receiver.kill('SIGKILL'));
@@ -89,7 +89,7 @@ test('tubería completa por TCP: cat | drop send - ... y drop recv guarda el arc
   // Sin `--once`: el emisor se cierra solo porque stdin ya no tiene nada que
   // servir a un segundo receptor.
   assert.equal(await sender.exited, 0, sender.output);
-  assert.match(sender.output, /ya está entregado/);
+  assert.match(sender.output, /has been delivered/);
 });
 
 test('tubería completa por relay: drop send - | drop recv -o - devuelve los mismos bytes por stdout', { timeout: 60_000 }, async (t) => {
@@ -100,7 +100,7 @@ test('tubería completa por relay: drop send - | drop recv -o - devuelve los mis
   const sender = runCli(['send', '-', '--relay', '--server', server.http, '--yes'], { stdin: 'pipe' });
   t.after(() => sender.kill('SIGKILL'));
   sender.stdin.end(body);
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
 
   const receiver = runCli(['recv', code, '--relay', '--server', server.http, '-o', '-']);
   t.after(() => receiver.kill('SIGKILL'));
@@ -123,7 +123,7 @@ test('si el receptor se cae a medias, el emisor de stdin sale con error en vez d
   const sender = runCli(['send', '-', '--relay', '--server', server.http, '--yes'], { stdin: 'pipe' });
   t.after(() => sender.kill('SIGKILL'));
   sender.stdin.end(body);
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
 
   const receiver = runCli(['recv', code, '--relay', '--server', server.http, '-o', outDir, '--limit', '1M']);
   t.after(() => receiver.kill('SIGKILL'));
@@ -139,7 +139,7 @@ test('si el receptor se cae a medias, el emisor de stdin sale con error en vez d
   await receiver.exited;
 
   assert.equal(await sender.exited, 1, sender.output);
-  assert.match(sender.output, /consumido a medias/);
+  assert.match(sender.output, /partially consumed/);
 });
 
 // ------------------------------------------------- robustez TCP / stdin / --stdout (#69)
@@ -160,7 +160,7 @@ test('conexión TCP inactiva expira por timeout y no bloquea --once ni --expire 
     { env: { DROP_TCP_HANDSHAKE_TIMEOUT_MS: '700' } },
   );
   t.after(() => sender.kill('SIGKILL'));
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
 
   // Abrir un socket TCP mudo que aguanta mas de PEER_SETTLE_MS (400ms) sin mandar `ready`.
   const idleSock = net.connect(port, '127.0.0.1');
@@ -171,7 +171,7 @@ test('conexión TCP inactiva expira por timeout y no bloquea --once ni --expire 
   });
 
   // El emisor debe expulsar el socket por timeout en ~1.1s y liberar `in_flight`.
-  await sender.waitFor(/Tiempo de espera agotado/i, 10_000);
+  await sender.waitFor(/Timed out/i, 10_000);
   idleSock.destroy();
 
   // Ahora un receptor legitimo completa la descarga y `--once` cierra limpio.
@@ -195,7 +195,7 @@ test('un receptor con código incorrecto contra `drop send -` no consume ni abor
   );
   t.after(() => sender.kill('SIGKILL'));
   sender.stdin.end(body);
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
 
   // Receptor con el mismo roomId pero palabras distintas (BAD_CODE)
   const roomId = code.split('-')[0];
@@ -205,7 +205,7 @@ test('un receptor con código incorrecto contra `drop send -` no consume ni abor
   assert.notEqual(await badRecv.exited, 0, 'el receptor con código malo debe fallar');
 
   // El emisor NO debe haber muerto ni marcado stdin como consumido a medias
-  assert.doesNotMatch(sender.output, /consumido a medias/);
+  assert.doesNotMatch(sender.output, /partially consumed/);
 
   // Un receptor legítimo recibe el 100% de stdin
   const goodRecv = runCli(['recv', code, '--server', server.http, '-o', outDir, '--yes']);
@@ -226,20 +226,20 @@ test('`drop recv --stdout` rechaza múltiples archivos tanto en TCP directo como
 
   const sender = runCli(['send', f1, f2, '--server', server.http, '--yes']);
   t.after(() => sender.kill('SIGKILL'));
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
 
   // 1. Ruta Relay: debe rechazar con código != 0 y sin volcar nada a stdout
   const recvRelay = runCli(['recv', code, '--server', server.http, '--relay', '--stdout', '--yes']);
   t.after(() => recvRelay.kill('SIGKILL'));
   assert.equal(await recvRelay.exited, 1, recvRelay.output);
-  assert.match(recvRelay.output, /--stdout solo admite un archivo/);
+  assert.match(recvRelay.output, /--stdout only supports a single file/);
   assert.equal(Buffer.concat(recvRelay.stdoutChunks).length, 0);
 
   // 2. Ruta TCP directo (LAN o señalización): también debe rechazar igual
   const recvTcp = runCli(['recv', code, '--server', server.http, '--stdout', '--yes']);
   t.after(() => recvTcp.kill('SIGKILL'));
   assert.equal(await recvTcp.exited, 1, recvTcp.output);
-  assert.match(recvTcp.output, /--stdout solo admite un archivo/);
+  assert.match(recvTcp.output, /--stdout only supports a single file/);
   assert.equal(Buffer.concat(recvTcp.stdoutChunks).length, 0);
 
   // 3. Con `--only dos.txt`, sí permite volcar ese único archivo a stdout

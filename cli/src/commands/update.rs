@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use tar::Archive;
 
 use crate::commands::install::{cleanup_old_binary, home_dir, is_installed};
+use crate::i18n::{is_es, t};
 use crate::minisign::verify_signature;
 use crate::pkgmgr::PackageManager;
 use crate::ui::{BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW, fmt_bytes};
@@ -165,7 +166,11 @@ pub fn expected_hash_for(sums_text: &str, asset_name: &str) -> Result<String, St
             return Ok(hash.to_ascii_lowercase());
         }
     }
-    Err(format!("No se encontró el hash de {asset_name} en SHA256SUMS."))
+    Err(if is_es() {
+        format!("No se encontró el hash de {asset_name} en SHA256SUMS.")
+    } else {
+        format!("Hash for {asset_name} not found in SHA256SUMS.")
+    })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -229,16 +234,27 @@ async fn fetch_asset_bytes(
             .header("Accept", "application/octet-stream");
     }
 
-    let mut res = req
-        .send()
-        .await
-        .map_err(|e| format!("Error descargando {}: {e}", asset.name))?;
+    let mut res = req.send().await.map_err(|e| {
+        if is_es() {
+            format!("Error descargando {}: {e}", asset.name)
+        } else {
+            format!("Error downloading {}: {e}", asset.name)
+        }
+    })?;
     if !res.status().is_success() {
-        return Err(format!(
-            "No se pudo descargar {} (HTTP {}).",
-            asset.name,
-            res.status().as_u16()
-        ));
+        return Err(if is_es() {
+            format!(
+                "No se pudo descargar {} (HTTP {}).",
+                asset.name,
+                res.status().as_u16()
+            )
+        } else {
+            format!(
+                "Could not download {} (HTTP {}).",
+                asset.name,
+                res.status().as_u16()
+            )
+        });
     }
 
     let total = res.content_length().or(asset.size).unwrap_or(0);
@@ -250,18 +266,21 @@ async fn fetch_asset_bytes(
 
     let mut downloaded = 0u64;
     let is_tty = show_progress && io::stdout().is_terminal();
-    while let Some(chunk) = res
-        .chunk()
-        .await
-        .map_err(|e| format!("Error leyendo {}: {e}", asset.name))?
-    {
+    while let Some(chunk) = res.chunk().await.map_err(|e| {
+        if is_es() {
+            format!("Error leyendo {}: {e}", asset.name)
+        } else {
+            format!("Error reading {}: {e}", asset.name)
+        }
+    })? {
         out.extend_from_slice(&chunk);
         downloaded += chunk.len() as u64;
         if is_tty && total > 0 {
             use std::io::Write;
             let pct = ((downloaded as f64 / total as f64) * 100.0).min(100.0) as u64;
             print!(
-                "\r  Descargando {}: {pct}% ({}/{})   ",
+                "\r  {} {}: {pct}% ({}/{})   ",
+                t("Downloading", "Descargando"),
                 asset.name,
                 fmt_bytes(downloaded),
                 fmt_bytes(total)
@@ -281,7 +300,13 @@ async fn fetch_text_asset(
     token: Option<&str>,
 ) -> Result<String, String> {
     let bytes = fetch_asset_bytes(client, asset, token, false).await?;
-    String::from_utf8(bytes).map_err(|_| format!("{} no contiene UTF-8 válido.", asset.name))
+    String::from_utf8(bytes).map_err(|_| {
+        if is_es() {
+            format!("{} no contiene UTF-8 válido.", asset.name)
+        } else {
+            format!("{} is not valid UTF-8.", asset.name)
+        }
+    })
 }
 
 /// Verifica SHA256SUMS + SHA256SUMS.minisig contra los bytes descargados.
@@ -321,16 +346,23 @@ async fn verify_download_inner(
 ) -> Result<(), String> {
     if opts.skip_verify {
         if !quiet {
-            println!("  {YELLOW}Aviso: verificación omitida (--skip-verify).{RESET}");
+            println!(
+                "  {YELLOW}{}{RESET}",
+                t(
+                    "Warning: verification skipped (--skip-verify).",
+                    "Aviso: verificación omitida (--skip-verify).",
+                )
+            );
         }
         return Ok(());
     }
 
     let Some(sums_asset) = assets.iter().find(|a| a.name == "SHA256SUMS") else {
-        return Err(
-            "La release no incluye SHA256SUMS. Usa --skip-verify si aun así quieres instalarla."
-                .to_string(),
-        );
+        return Err(t(
+            "Release does not include SHA256SUMS. Use --skip-verify if you still want to install it.",
+            "La release no incluye SHA256SUMS. Usa --skip-verify si aun así quieres instalarla.",
+        )
+        .to_string());
     };
     let sums_text = fetch_text_asset(client, sums_asset, token).await?;
 
@@ -338,37 +370,64 @@ async fn verify_download_inner(
         let sig_text = fetch_text_asset(client, sig_asset, token).await?;
         let res = verify_signature(sums_text.as_bytes(), &sig_text, public_key);
         if !res.ok {
-            let reason = res.reason.unwrap_or_else(|| "desconocida".to_string());
-            return Err(format!("Firma Minisign NO VÁLIDA: {reason}"));
+            let reason = res
+                .reason
+                .unwrap_or_else(|| t("unknown", "desconocida").to_string());
+            return Err(if is_es() {
+                format!("Firma Minisign NO VÁLIDA: {reason}")
+            } else {
+                format!("INVALID Minisign signature: {reason}")
+            });
         }
         if !quiet {
-            println!("  {GREEN}✔ Firma verificada (Minisign).{RESET}");
+            println!(
+                "  {GREEN}✔ {}{RESET}",
+                t("Signature verified (Minisign).", "Firma verificada (Minisign).")
+            );
         }
     } else if opts.allow_unsigned {
         if !quiet {
             println!(
-                "  {YELLOW}Aviso: release sin firma (--allow-unsigned). Comprobando solo SHA-256.{RESET}"
+                "  {YELLOW}{}{RESET}",
+                t(
+                    "Warning: unsigned release (--allow-unsigned). Checking SHA-256 only.",
+                    "Aviso: release sin firma (--allow-unsigned). Comprobando solo SHA-256.",
+                )
             );
         }
     } else {
-        return Err(
-            "La release no está firmada (falta SHA256SUMS.minisig). Usa --allow-unsigned solo para versiones anteriores a la v0.5.2."
-                .to_string(),
-        );
+        return Err(t(
+            "Release is not signed (missing SHA256SUMS.minisig). Use --allow-unsigned only for releases older than v0.5.2.",
+            "La release no está firmada (falta SHA256SUMS.minisig). Usa --allow-unsigned solo para versiones anteriores a la v0.5.2.",
+        )
+        .to_string());
     }
 
     let expected = expected_hash_for(&sums_text, &target_asset.name)?;
     let actual = sha256_hex(downloaded_bytes);
     if actual != expected {
-        return Err(format!(
-            "SHA-256 no coincide para {} (esperado {}, recibido {}).",
-            target_asset.name,
-            &expected[..12],
-            &actual[..12]
-        ));
+        return Err(if is_es() {
+            format!(
+                "SHA-256 no coincide para {} (esperado {}, recibido {}).",
+                target_asset.name,
+                &expected[..12],
+                &actual[..12]
+            )
+        } else {
+            format!(
+                "SHA-256 mismatch for {} (expected {}, got {}).",
+                target_asset.name,
+                &expected[..12],
+                &actual[..12]
+            )
+        });
     }
     if !quiet {
-        println!("  {GREEN}✔ SHA-256 verificado ({}).{RESET}", &actual[..12]);
+        println!(
+            "  {GREEN}✔ {} ({}).{RESET}",
+            t("SHA-256 verified", "SHA-256 verificado"),
+            &actual[..12]
+        );
     }
     Ok(())
 }
@@ -376,45 +435,71 @@ async fn verify_download_inner(
 pub fn extract_binary_from_tar_gz(archive_bytes: &[u8]) -> Result<Vec<u8>, String> {
     let gz = GzDecoder::new(Cursor::new(archive_bytes));
     let mut archive = Archive::new(gz);
-    let entries = archive
-        .entries()
-        .map_err(|e| format!("Error abriendo el archivo .tar.gz: {e}"))?;
+    let entries = archive.entries().map_err(|e| {
+        if is_es() {
+            format!("Error abriendo el archivo .tar.gz: {e}")
+        } else {
+            format!("Error opening .tar.gz archive: {e}")
+        }
+    })?;
 
     for entry_res in entries {
-        let mut entry =
-            entry_res.map_err(|e| format!("Entrada inválida en el .tar.gz: {e}"))?;
+        let mut entry = entry_res.map_err(|e| {
+            if is_es() {
+                format!("Entrada inválida en el .tar.gz: {e}")
+            } else {
+                format!("Invalid entry in .tar.gz: {e}")
+            }
+        })?;
         if !entry.header().entry_type().is_file() {
             continue;
         }
-        let path = entry
-            .path()
-            .map_err(|e| format!("Ruta inválida en el .tar.gz: {e}"))?;
+        let path = entry.path().map_err(|e| {
+            if is_es() {
+                format!("Ruta inválida en el .tar.gz: {e}")
+            } else {
+                format!("Invalid path in .tar.gz: {e}")
+            }
+        })?;
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
         if name == "drop" || name == "drop.exe" || name.starts_with("drop-") {
             let mut buf = Vec::new();
-            entry
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("Error leyendo el binario del .tar.gz: {e}"))?;
+            entry.read_to_end(&mut buf).map_err(|e| {
+                if is_es() {
+                    format!("Error leyendo el binario del .tar.gz: {e}")
+                } else {
+                    format!("Error reading binary from .tar.gz: {e}")
+                }
+            })?;
             if !buf.is_empty() {
                 return Ok(buf);
             }
         }
     }
-    Err("El archivo .tar.gz no contenía el binario de drop.".to_string())
+    Err(t(
+        "The .tar.gz archive did not contain the drop binary.",
+        "El archivo .tar.gz no contenía el binario de drop.",
+    )
+    .to_string())
 }
 
 pub fn install_binary_bytes(exe_path: &Path, binary_bytes: &[u8]) -> Result<(), String> {
     let parent = exe_path
         .parent()
-        .ok_or_else(|| "Ruta de binario inválida.".to_string())?;
+        .ok_or_else(|| t("Invalid binary path.", "Ruta de binario inválida.").to_string())?;
     cleanup_old_binary(exe_path);
 
     let tmp = parent.join(format!(".drop-update-{}.tmp", std::process::id()));
-    fs::write(&tmp, binary_bytes)
-        .map_err(|e| format!("No se pudo escribir el binario temporal: {e}"))?;
+    fs::write(&tmp, binary_bytes).map_err(|e| {
+        if is_es() {
+            format!("No se pudo escribir el binario temporal: {e}")
+        } else {
+            format!("Could not write temporary binary: {e}")
+        }
+    })?;
 
     #[cfg(unix)]
     {
@@ -426,11 +511,14 @@ pub fn install_binary_bytes(exe_path: &Path, binary_bytes: &[u8]) -> Result<(), 
     {
         let old = PathBuf::from(format!("{}.old", exe_path.display()));
         let moved_old = if exe_path.exists() {
-            fs::rename(exe_path, &old)
-                .map_err(|e| {
-                    let _ = fs::remove_file(&tmp);
+            fs::rename(exe_path, &old).map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                if is_es() {
                     format!("No se pudo apartar el ejecutable en uso: {e}")
-                })?;
+                } else {
+                    format!("Could not move running executable aside: {e}")
+                }
+            })?;
             true
         } else {
             false
@@ -441,9 +529,13 @@ pub fn install_binary_bytes(exe_path: &Path, binary_bytes: &[u8]) -> Result<(), 
                 let _ = fs::rename(&old, exe_path);
             }
             let _ = fs::remove_file(&tmp);
-            return Err(format!("No se pudo reemplazar el ejecutable: {e}"));
+            return Err(if is_es() {
+                format!("No se pudo reemplazar el ejecutable: {e}")
+            } else {
+                format!("Could not replace executable: {e}")
+            });
         }
-        // Intentamos borrar el `.old`; si Windows aun lo bloquea, caera en el proximo arranque.
+        // Try to delete `.old`; if Windows still locks it, it will be cleaned up on next startup.
         let _ = fs::remove_file(&old);
     }
 
@@ -451,7 +543,11 @@ pub fn install_binary_bytes(exe_path: &Path, binary_bytes: &[u8]) -> Result<(), 
     {
         if let Err(e) = fs::rename(&tmp, exe_path) {
             let _ = fs::remove_file(&tmp);
-            return Err(format!("No se pudo reemplazar el ejecutable: {e}"));
+            return Err(if is_es() {
+                format!("No se pudo reemplazar el ejecutable: {e}")
+            } else {
+                format!("Could not replace executable: {e}")
+            });
         }
     }
 
@@ -465,7 +561,13 @@ pub async fn run_update(
     public_key: &str,
 ) -> i32 {
     let Ok(exe_path) = env::current_exe() else {
-        eprintln!("\n  {RED}✖ No se pudo determinar la ruta del ejecutable.{RESET}\n");
+        eprintln!(
+            "\n  {RED}✖ {}{RESET}\n",
+            t(
+                "Could not determine executable path.",
+                "No se pudo determinar la ruta del ejecutable.",
+            )
+        );
         return 1;
     };
     cleanup_old_binary(&exe_path);
@@ -483,11 +585,21 @@ pub async fn run_update(
         .timeout(Duration::from_secs(60))
         .build()
     else {
-        eprintln!("\n  {RED}✖ No se pudo inicializar el cliente HTTP.{RESET}\n");
+        eprintln!(
+            "\n  {RED}✖ {}{RESET}\n",
+            t(
+                "Could not initialize HTTP client.",
+                "No se pudo inicializar el cliente HTTP.",
+            )
+        );
         return 1;
     };
 
-    println!("\n  {DIM}Buscando actualizaciones... (actual: v{current_version}){RESET}");
+    if is_es() {
+        println!("\n  {DIM}Buscando actualizaciones... (actual: v{current_version}){RESET}");
+    } else {
+        println!("\n  {DIM}Checking for updates... (current: v{current_version}){RESET}");
+    }
 
     let latest_url = format!("{github_api}/repos/{repo}/releases/latest");
     let mut req = client
@@ -500,33 +612,55 @@ pub async fn run_update(
     let res = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\n  {RED}✖ No se pudo consultar GitHub: {e}{RESET}\n");
+            if is_es() {
+                eprintln!("\n  {RED}✖ No se pudo consultar GitHub: {e}{RESET}\n");
+            } else {
+                eprintln!("\n  {RED}✖ Could not query GitHub: {e}{RESET}\n");
+            }
             return 1;
         }
     };
 
     if !res.status().is_success() {
-        eprintln!(
-            "\n  {RED}✖ GitHub devolvió HTTP {} al consultar la última release.{RESET}\n",
-            res.status().as_u16()
-        );
+        if is_es() {
+            eprintln!(
+                "\n  {RED}✖ GitHub devolvió HTTP {} al consultar la última release.{RESET}\n",
+                res.status().as_u16()
+            );
+        } else {
+            eprintln!(
+                "\n  {RED}✖ GitHub returned HTTP {} while checking the latest release.{RESET}\n",
+                res.status().as_u16()
+            );
+        }
         return 1;
     }
 
     let release: LatestRelease = match res.json().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("\n  {RED}✖ Respuesta de GitHub inválida: {e}{RESET}\n");
+            if is_es() {
+                eprintln!("\n  {RED}✖ Respuesta de GitHub inválida: {e}{RESET}\n");
+            } else {
+                eprintln!("\n  {RED}✖ Invalid GitHub response: {e}{RESET}\n");
+            }
             return 1;
         }
     };
 
     let latest_clean = release.tag_name.trim_start_matches(['v', 'V']);
     if !is_valid_semver(latest_clean) {
-        eprintln!(
-            "\n  {RED}✖ Versión de release inválida: {}{RESET}\n",
-            release.tag_name
-        );
+        if is_es() {
+            eprintln!(
+                "\n  {RED}✖ Versión de release inválida: {}{RESET}\n",
+                release.tag_name
+            );
+        } else {
+            eprintln!(
+                "\n  {RED}✖ Invalid release version: {}{RESET}\n",
+                release.tag_name
+            );
+        }
         return 1;
     }
     if !opts.force && !is_newer_version(latest_clean, current_version) {
@@ -537,37 +671,65 @@ pub async fn run_update(
                 latest_version: Some(latest_clean.to_string()),
             },
         );
-        println!(
-            "  {GREEN}✔ Ya tienes la última versión (v{current_version}).{RESET}\n"
-        );
+        if is_es() {
+            println!("  {GREEN}✔ Ya tienes la última versión (v{current_version}).{RESET}\n");
+        } else {
+            println!("  {GREEN}✔ Already up to date (v{current_version}).{RESET}\n");
+        }
         return 0;
     }
 
     let suffixes = target_asset_suffixes();
     let Some(asset) = select_release_asset(&release.assets, latest_clean, &suffixes) else {
-        eprintln!(
-            "\n  {RED}✖ No hay binario oficial drop-v{latest_clean}-* para {}-{} en la release {}. {RESET}\n",
-            env::consts::OS,
-            env::consts::ARCH,
-            release.tag_name
-        );
+        if is_es() {
+            eprintln!(
+                "\n  {RED}✖ No hay binario oficial drop-v{latest_clean}-* para {}-{} en la release {}. {RESET}\n",
+                env::consts::OS,
+                env::consts::ARCH,
+                release.tag_name
+            );
+        } else {
+            eprintln!(
+                "\n  {RED}✖ No official binary drop-v{latest_clean}-* for {}-{} in release {}. {RESET}\n",
+                env::consts::OS,
+                env::consts::ARCH,
+                release.tag_name
+            );
+        }
         return 1;
     };
     let Some(asset_ver) = version_from_asset_name(&asset.name, &suffixes) else {
-        eprintln!("\n  {RED}✖ Nombre de binario inesperado: {}{RESET}\n", asset.name);
+        if is_es() {
+            eprintln!("\n  {RED}✖ Nombre de binario inesperado: {}{RESET}\n", asset.name);
+        } else {
+            eprintln!("\n  {RED}✖ Unexpected binary filename: {}{RESET}\n", asset.name);
+        }
         return 1;
     };
     if asset_ver != latest_clean || (!opts.force && !is_newer_version(&asset_ver, current_version)) {
-        eprintln!(
-            "\n  {RED}✖ Posible degradación de versión detectada (binario v{asset_ver}, actual v{current_version}).{RESET}\n"
-        );
+        if is_es() {
+            eprintln!(
+                "\n  {RED}✖ Posible degradación de versión detectada (binario v{asset_ver}, actual v{current_version}).{RESET}\n"
+            );
+        } else {
+            eprintln!(
+                "\n  {RED}✖ Potential version downgrade detected (binary v{asset_ver}, current v{current_version}).{RESET}\n"
+            );
+        }
         return 1;
     }
 
-    println!(
-        "  {CYAN}Actualizando a {BOLD}v{latest_clean}{RESET}{CYAN} ({})...{RESET}",
-        asset.name
-    );
+    if is_es() {
+        println!(
+            "  {CYAN}Actualizando a {BOLD}v{latest_clean}{RESET}{CYAN} ({})...{RESET}",
+            asset.name
+        );
+    } else {
+        println!(
+            "  {CYAN}Updating to {BOLD}v{latest_clean}{RESET}{CYAN} ({})...{RESET}",
+            asset.name
+        );
+    }
 
     let downloaded = match fetch_asset_bytes(&client, asset, token.as_deref(), true).await {
         Ok(b) => b,
@@ -617,9 +779,11 @@ pub async fn run_update(
         },
     );
 
-    println!(
-        "  {GREEN}✔ Actualizado a v{latest_clean} correctamente.{RESET}\n"
-    );
+    if is_es() {
+        println!("  {GREEN}✔ Actualizado a v{latest_clean} correctamente.{RESET}\n");
+    } else {
+        println!("  {GREEN}✔ Successfully updated to v{latest_clean}.{RESET}\n");
+    }
     0
 }
 
@@ -934,15 +1098,28 @@ impl AutoUpdateHandle {
         }
         match outcome {
             AutoUpdateOutcome::Updated { to, .. } => {
-                eprintln!(
-                    "\n  {GREEN}✔ drop actualizado en segundo plano a v{to}{RESET} {DIM}(se usará en el próximo comando){RESET}"
-                );
+                if is_es() {
+                    eprintln!(
+                        "\n  {GREEN}✔ drop actualizado en segundo plano a v{to}{RESET} {DIM}(se usará en el próximo comando){RESET}"
+                    );
+                } else {
+                    eprintln!(
+                        "\n  {GREEN}✔ drop updated in the background to v{to}{RESET} {DIM}(will take effect on the next command){RESET}"
+                    );
+                }
             }
             AutoUpdateOutcome::ManagedAvailable { version, manager } => {
-                eprintln!(
-                    "\n  {CYAN}ℹ Nueva versión disponible: v{version}{RESET} {DIM}(actual: v{}). Actualiza con:{RESET} {CYAN}{}{RESET}",
-                    self.current_version, manager.upgrade
-                );
+                if is_es() {
+                    eprintln!(
+                        "\n  {CYAN}ℹ Nueva versión disponible: v{version}{RESET} {DIM}(actual: v{}). Actualiza con:{RESET} {CYAN}{}{RESET}",
+                        self.current_version, manager.upgrade
+                    );
+                } else {
+                    eprintln!(
+                        "\n  {CYAN}ℹ New version available: v{version}{RESET} {DIM}(current: v{}). Upgrade with:{RESET} {CYAN}{}{RESET}",
+                        self.current_version, manager.upgrade
+                    );
+                }
             }
             AutoUpdateOutcome::UpToDate | AutoUpdateOutcome::Skipped => {}
         }

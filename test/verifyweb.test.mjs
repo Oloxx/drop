@@ -92,7 +92,7 @@ test('verify-web: todo cuadra con el commit, y lo que no cuadra se dice por arch
   const apiGood = await fakeGithub(t);
   const ok = await runVerifyWebCli(srv.http, apiGood);
   assert.equal(ok.code, 0, ok.out);
-  assert.match(ok.out, /son idénticos a public\/ del commit c0ffee000000/);
+  assert.match(ok.out, /match public\/ at commit c0ffee000000/);
 
   // El repositorio dice otra cosa de app.js: el servidor sirve algo distinto.
   const apiTampered = await fakeGithub(t, {
@@ -108,13 +108,13 @@ test('verify-web: sin commit, o con un commit que no es del repositorio, no da n
   t.after(() => noCommit.stop());
   const res1 = await runVerifyWebCli(noCommit.http, await fakeGithub(t));
   assert.equal(res1.code, 1);
-  assert.match(res1.out, /no dice qué commit sirve/);
+  assert.match(res1.out, /does not report which commit/);
 
   const srv = await startServer({ DROP_COMMIT: COMMIT });
   t.after(() => srv.stop());
   const res2 = await runVerifyWebCli(srv.http, await fakeGithub(t, { status: 404 }));
   assert.equal(res2.code, 1);
-  assert.match(res2.out, /no está en github\.com/);
+  assert.match(res2.out, /was not found on github\.com/);
 });
 
 test('verify-web: rechaza commits de PR sin fusionar y avisa si el commit va por detrás de main (H-03)', async (t) => {
@@ -124,10 +124,10 @@ test('verify-web: rechaza commits de PR sin fusionar y avisa si el commit va por
   const apiPr = await fakeGithub(t, { compareStatus: 'diverged', aheadBy: 1, behindBy: 1 });
   const prRes = await runVerifyWebCli(srv.http, apiPr);
   assert.equal(prRes.code, 1);
-  assert.match(prRes.out, /no pertenece a la rama main/);
+  assert.match(prRes.out, /does not belong to branch main/);
 
   const apiOld = await fakeGithub(t, { compareStatus: 'ahead', aheadBy: 4, behindBy: 0 });
   const oldRes = await runVerifyWebCli(srv.http, apiOld);
   assert.equal(oldRes.code, 0, oldRes.out);
-  assert.match(oldRes.out, /4 commits por detrás de main/);
+  assert.match(oldRes.out, /4 commits behind main/);
 });

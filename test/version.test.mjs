@@ -22,7 +22,10 @@ const SHELLS = ['bash', 'zsh', 'fish', 'powershell'];
 
 function execCli(args) {
   const [cmd, cmdArgs] = cliSpawnTarget(args);
-  return execFileSync(cmd, cmdArgs, { encoding: 'utf8' });
+  return execFileSync(cmd, cmdArgs, {
+    encoding: 'utf8',
+    env: { ...process.env, DROP_NO_CONFIG: '1', DROP_LANG: '' },
+  });
 }
 
 function readCompletionMeta() {
@@ -103,21 +106,27 @@ test('drop completion imprime un script por shell, sin colores', () => {
     for (const cmd of commands) assert.ok(out.includes(cmd), `${shell}: falta la orden ${cmd}`);
     assert.ok(out.includes('no-resume'), `${shell}: faltan los flags`);
   }
-  const bad = spawnSync(...cliSpawnTarget(['completion', 'nope']), { encoding: 'utf8' });
+  const bad = spawnSync(...cliSpawnTarget(['completion', 'nope']), {
+    encoding: 'utf8',
+    env: { ...process.env, DROP_NO_CONFIG: '1', DROP_LANG: '' },
+  });
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /Shell no reconocido/);
+  assert.match(bad.stderr, /Unrecognized shell/);
 });
 
 function runCli(args) {
   const [cmd, cmdArgs] = cliSpawnTarget(args);
-  return spawnSync(cmd, cmdArgs, { encoding: 'utf8' });
+  return spawnSync(cmd, cmdArgs, {
+    encoding: 'utf8',
+    env: { ...process.env, DROP_NO_CONFIG: '1', DROP_LANG: '' },
+  });
 }
 
 test('--help funciona también detrás de cualquier suborden', () => {
   for (const cmd of ['serve', 'config', 'verify-web', 'update', 'completion', 'install', 'uninstall']) {
     const res = runCli([cmd, '--help']);
     assert.equal(res.status, 0, `${cmd} --help debería salir con 0`);
-    assert.match(res.stdout, /USO:/);
+    assert.match(res.stdout, /USAGE:/);
   }
 });
 
@@ -136,26 +145,26 @@ test('rechaza opciones desconocidas, valores faltantes y puertos o tiempos invá
   for (const flag of ['-s', '--server', '-o', '--out', '-p', '--port', '-t', '--time', '--only', '--limit', '--expire']) {
     const res = runCli(['send', flag]);
     assert.equal(res.status, 1, `${flag} sin valor debería fallar`);
-    assert.match(res.stderr, /necesita un valor/);
+    assert.match(res.stderr, /requires a value/);
   }
 
   for (const badPort of ['abc', '70000']) {
     const res = runCli(['send', '-p', badPort, 'a.txt']);
     assert.equal(res.status, 1, `-p ${badPort} debería fallar`);
-    assert.match(res.stderr, /Puerto no válido/);
+    assert.match(res.stderr, /Invalid port/);
   }
 
   for (const badTime of ['0', 'abc']) {
     const res = runCli(['speed', '-t', badTime]);
     assert.equal(res.status, 1, `-t ${badTime} debería fallar`);
-    assert.match(res.stderr, /Duración no válida/);
+    assert.match(res.stderr, /Invalid duration/);
   }
 });
 
 test('`drop send install` no activa la suborden install', () => {
   const res = runCli(['send', 'install']);
   assert.equal(res.status, 1);
-  assert.match(res.stderr, /El archivo no existe/);
+  assert.match(res.stderr, /File does not exist/);
 });
 
 function readPeImportedDlls(exePath) {
@@ -249,7 +258,7 @@ test('instaladores web fijan PUBLIC_KEY de Minisign, sin fallback /version y rec
         encoding: 'utf8',
       });
       assert.notEqual(res.status, 0, `install.sh debe rechazar DROP_VERSION=${badVer}`);
-      assert.match(res.stderr, /versión de release inválida/);
+      assert.match(res.stderr, /invalid release version/);
       assert.equal((res.stdout + res.stderr).includes('PWNED'), false);
     }
   }

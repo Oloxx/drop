@@ -142,7 +142,7 @@ test('rechaza version de protocolo incompatible y conserva .part si TCP se corta
   const rVer = spawnCli(['recv', codeBadVer, '--server', srv.http, '--direct-only', '--yes', '-o', work]);
   t.after(() => rVer.kill());
   assert.notEqual(await rVer.exited, 0);
-  assert.match(rVer.output(), /Protocolo|Versión.*incompatible|drop update/i);
+  assert.match(rVer.output(), /Protocol|Incompatible protocol|drop update/i);
 
   // 2. Corte abrupto a mitad de transferencia: no se promueve y deja .part
   const outPart = path.join(work, 'trunc');

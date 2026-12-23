@@ -245,10 +245,11 @@ drop config                                  # menú interactivo para editar tus
 drop config init                             # asistente guiado paso a paso para la configuración inicial
 drop config show                             # ver configuración activa y origen de cada valor (config / env / defecto)
 drop config set out ~/Downloads              # fijar una preferencia rápida (también: get, unset, reset, path)
+drop config set lang es                      # cambiar el idioma del CLI (en por defecto, o es; también DROP_LANG / --lang)
 ```
 
 * Se guarda en `%APPDATA%\drop\config.json` (Windows) o `$XDG_CONFIG_HOME/drop/config.json` / `~/.config/drop/config.json` (Linux/macOS); puedes cambiar la ruta con `DROP_CONFIG` o `DROP_CONFIG_DIR`.
-* Precedencia estricta: **flags CLI > variables de entorno (`DROP_SERVER`, `DROP_NO_AUTO_UPDATE`) > `config.json` > valores por defecto**. Puedes anular cualquier preferencia puntualmente con `--no-config`, `--no-once`, `--no-yes`, `--qr`, `--no-overwrite`, `--resume`, `--no-relay`, `--no-expire`, `--no-direct-only` o `--limit 0`.
+* Precedencia estricta: **flags CLI > variables de entorno (`DROP_LANG`, `DROP_SERVER`, `DROP_NO_AUTO_UPDATE`) > `config.json` > valores por defecto**. Puedes anular cualquier preferencia puntualmente con `--lang`, `--no-config`, `--no-once`, `--no-yes`, `--qr`, `--no-overwrite`, `--resume`, `--no-relay`, `--no-expire`, `--no-direct-only` o `--limit 0`.
 
 #### Servidor Local, Test de Velocidad y Verificación Web
 

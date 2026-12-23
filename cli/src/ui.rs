@@ -3,6 +3,7 @@
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::i18n::t;
 use crate::shared::protocol::FileEntry;
 
 pub const RESET: &str = "\x1b[0m";
@@ -200,8 +201,9 @@ pub fn format_progress_bar(
     let Some(total) = total else {
         HAS_FILE_LINE.store(false, Ordering::SeqCst);
         let dots = "·".repeat(bar_width);
+        let stdin_label = t("(unknown size: stdin)", "(sin total: stdin)");
         return format!(
-            "\r  {CYAN}{dots}{RESET} {} · {} {DIM}(sin total: stdin){RESET}   \x1b[K",
+            "\r  {CYAN}{dots}{RESET} {} · {} {DIM}{stdin_label}{RESET}   \x1b[K",
             fmt_bytes(current),
             fmt_speed(speed)
         );
@@ -274,10 +276,12 @@ pub fn render_progress_bar_complete(
 
     let mut out = String::new();
     if HAS_FILE_LINE.swap(false, Ordering::SeqCst) {
-        out.push_str(&format!("\r\x1b[K  {DIM}[✔] todos los archivos{RESET}\n"));
+        let all_label = t("all files", "todos los archivos");
+        out.push_str(&format!("\r\x1b[K  {DIM}[✔] {all_label}{RESET}\n"));
     }
+    let avg_label = t("Avg:", "Media:");
     out.push_str(&format!(
-        "\r  {bar} 100% · {} / {} · {duration_str} · Media: {speed_str}   \x1b[K\n",
+        "\r  {bar} 100% · {} / {} · {duration_str} · {avg_label} {speed_str}   \x1b[K\n",
         fmt_bytes(total),
         fmt_bytes(total)
     ));

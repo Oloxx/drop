@@ -622,7 +622,7 @@ const wss = new WebSocketServer({
   // y el socket no llega a existir.
   verifyClient: ({ origin, req }, done) => {
     if (originAllowed(origin)) return done(true);
-    log('origen no permitido', origin, 'desde', clientIp(req) || '(ip desconocida)');
+    log('origin not allowed', origin, 'from', clientIp(req) || '(unknown ip)');
     done(false, 403, 'Forbidden origin');
   },
 });
@@ -671,7 +671,7 @@ wss.on('connection', (ws, req) => {
     if (!takeToken(ws)) {
       reject('FLOOD');
       send(ws, { t: 'error', reason: 'FLOOD' });
-      log('socket cortado por inundacion desde', ws.clientIp || '(ip desconocida)');
+      log('socket closed due to flood from', ws.clientIp || '(unknown ip)');
       ws.close();
       return;
     }
@@ -692,7 +692,7 @@ wss.on('connection', (ws, req) => {
         if (tooManyRooms(ws.clientIp)) {
           reject('TOO_MANY_ROOMS');
           send(ws, { t: 'error', reason: 'TOO_MANY_ROOMS' });
-          log('demasiadas salas abiertas desde', ws.clientIp || '(ip desconocida)');
+          log('too many open rooms from', ws.clientIp || '(unknown ip)');
           ws.close();
           return;
         }
@@ -703,7 +703,7 @@ wss.on('connection', (ws, req) => {
         if (msg.v !== 2) {
           reject('VERSION');
           send(ws, { t: 'error', reason: 'VERSION' });
-          log('cliente sin v:2 (anterior a la v0.4.0) desde', ws.clientIp || '(ip desconocida)');
+          log('client without v:2 (pre-v0.4.0) from', ws.clientIp || '(unknown ip)');
           ws.close();
           return;
         }
@@ -712,7 +712,7 @@ wss.on('connection', (ws, req) => {
         if (rooms.size >= MAX_ROOMS) {
           reject('NO_ROOMS');
           send(ws, { t: 'error', reason: 'NO_ROOMS' });
-          log('tope de salas alcanzado |', rooms.size);
+          log('room limit reached |', rooms.size);
           return;
         }
         // `link:true` es /speed: sala compartida por enlace, sin palabras, asi que
@@ -722,7 +722,7 @@ wss.on('connection', (ws, req) => {
         if (!token) {
           reject('NO_ROOMS');
           send(ws, { t: 'error', reason: 'NO_ROOMS' });
-          log('sin identificadores de sala libres | salas activas:', rooms.size);
+          log('no free room IDs | active rooms:', rooms.size);
           return;
         }
         const now = Date.now();
@@ -735,7 +735,7 @@ wss.on('connection', (ws, req) => {
         ws.role = 'host';
         ws.token = token;
         send(ws, { t: 'hosted', token, room: token, v: 2, publicIp: ws.clientIp });
-        log('sala abierta', tag(token), link ? '(enlace)' : '', '| salas activas:', rooms.size);
+        log('room opened', tag(token), link ? '(link)' : '', '| active rooms:', rooms.size);
         break;
       }
 
@@ -748,7 +748,7 @@ wss.on('connection', (ws, req) => {
         if (tooManyFailures(ws.clientIp)) {
           reject('RATE_LIMITED');
           send(ws, { t: 'error', reason: 'RATE_LIMITED' });
-          log('demasiados intentos fallidos desde', ws.clientIp || '(ip desconocida)');
+          log('too many failed attempts from', ws.clientIp || '(unknown ip)');
           ws.close();
           return;
         }
@@ -762,7 +762,7 @@ wss.on('connection', (ws, req) => {
           noteFailure(ws.clientIp);
           reject('NOT_FOUND');
           send(ws, { t: 'error', reason: 'NOT_FOUND' });
-          log('enlace caducado o invalido', token ? tag(token) : '(vacio)');
+          log('expired or invalid link', token ? tag(token) : '(empty)');
           return;
         }
         // La cadena de reenvio reparte una sola copia entre todos los receptores,
@@ -772,7 +772,7 @@ wss.on('connection', (ws, req) => {
         if (room.guests.size >= MAX_GUESTS) {
           reject('ROOM_FULL');
           send(ws, { t: 'error', reason: 'ROOM_FULL' });
-          log('sala llena', tag(token), '| receptores:', room.guests.size);
+          log('room full', tag(token), '| receivers:', room.guests.size);
           return;
         }
         const guestId = newGuestId(room);
@@ -794,7 +794,7 @@ wss.on('connection', (ws, req) => {
           name: guestName,
           ip: ws.clientIp,
         });
-        log('receptor', guestId, 'entra en', tag(token), '| receptores en la sala:', room.guests.size);
+        log('receiver', guestId, 'joined', tag(token), '| receivers in room:', room.guests.size);
         break;
       }
 
@@ -841,7 +841,7 @@ wss.on('connection', (ws, req) => {
           guest.close();
         }
         if (++room.badGuests >= BAD_GUEST_MAX) {
-          log('sala quemada por intentos fallidos de secreto', tag(ws.token));
+          log('room burned after failed secret attempts', tag(ws.token));
           reject('BURNED');
           closeRoom(ws.token, 'BURNED', { hangUp: true });
         }
@@ -880,8 +880,8 @@ wss.on('connection', (ws, req) => {
       for (const guest of room.guests.values()) send(guest, { t: 'host-gone' });
       rooms.delete(ws.token);
       const vida = Math.round((Date.now() - room.createdAt) / 1000);
-      log('sala cerrada', tag(ws.token), '| vivio', vida + 's con', room.guests.size,
-          'receptores | salas activas:', rooms.size);
+      log('room closed', tag(ws.token), '| lived', vida + 's with', room.guests.size,
+          'receivers | active rooms:', rooms.size);
     } else {
       room.guests.delete(ws.guestId);
       const idStr = String(ws.guestId);
@@ -890,7 +890,7 @@ wss.on('connection', (ws, req) => {
         if (a === idStr || b === idStr) room.relayLinks.delete(pair);
       }
       send(room.host, { t: 'guest-gone', guestId: ws.guestId });
-      log('receptor', ws.guestId, 'sale de', tag(ws.token), '| quedan:', room.guests.size);
+      log('receiver', ws.guestId, 'left', tag(ws.token), '| remaining:', room.guests.size);
     }
   });
 });
@@ -913,7 +913,7 @@ const sweepIdle = setInterval(() => {
   const now = Date.now();
   for (const [token, room] of rooms) {
     if (now - room.lastActivity < ROOM_TTL) continue;
-    log('sala caducada por inactividad', tag(token), '| vivio',
+    log('room expired due to inactivity', tag(token), '| lived',
         Math.round((now - room.createdAt) / 1000) + 's');
     closeRoom(token, 'EXPIRED', { hangUp: true });
   }
@@ -926,18 +926,18 @@ server.listen(PORT, () => {
     ALLOWED_ORIGINS.add(`http://localhost:${actualPort}`);
     ALLOWED_ORIGINS.add(`http://127.0.0.1:${actualPort}`);
   }
-  log(`Drop escuchando en http://localhost:${actualPort}`);
+  log(`Drop listening on http://localhost:${actualPort}`);
   // Una lista mal puesta se nota como "la web no conecta" y nada mas: dejarla
   // escrita al arrancar es lo que ahorra buscarlo a ciegas.
-  log('origenes permitidos:', ORIGIN_ANY ? '(cualquiera)' : [...ALLOWED_ORIGINS].join(', '));
-  log('proxies de confianza:', TRUST_PROXY_RAW || '(ninguno)');
-  log('caudal del relay:', RELAY_LIMIT ? RELAY_LIMIT + ' B/s por sala' : 'sin limite por sala',
-      '|', RELAY_LIMIT_TOTAL ? RELAY_LIMIT_TOTAL + ' B/s en total' : 'sin limite total');
+  log('allowed origins:', ORIGIN_ANY ? '(any)' : [...ALLOWED_ORIGINS].join(', '));
+  log('trusted proxies:', TRUST_PROXY_RAW || '(none)');
+  log('relay rate:', RELAY_LIMIT ? RELAY_LIMIT + ' B/s per room' : 'unlimited per room',
+      '|', RELAY_LIMIT_TOTAL ? RELAY_LIMIT_TOTAL + ' B/s total' : 'unlimited total');
   // Un TURN configurado a medias no da error: simplemente no se ofrece, y las
   // conexiones que necesitaban relay fallan sin explicacion. Mejor decirlo aqui.
   if (process.env.TURN_URL && !process.env.TURN_SECRET) {
-    log('AVISO: hay TURN_URL pero no TURN_SECRET, no se sirve TURN (ver .env.example)');
+    log('WARNING: TURN_URL is set without TURN_SECRET, TURN disabled (see .env.example)');
   } else if (process.env.TURN_URL) {
-    log('TURN:', process.env.TURN_URL, '| credenciales efimeras de', TURN_TTL + 's');
+    log('TURN:', process.env.TURN_URL, '| ephemeral credentials TTL', TURN_TTL + 's');
   }
 });

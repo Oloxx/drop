@@ -46,7 +46,7 @@ function runPairTest(name, hostExtraArgs = [], guestExtraArgs = []) {
       hostOutput += text;
       process.stdout.write(`[HOST] ${text}`);
 
-      const match = text.match(/Código:\s+([a-zA-Z0-9_-]+)/);
+      const match = text.match(/Code:\s+([a-zA-Z0-9_-]+)/);
       if (match && !token) {
         token = match[1];
         const [guestCmd, guestArgs] = cliSpawnTarget(['speed', token, '-s', 'http://localhost:3458', '-t', '2', ...guestExtraArgs]);

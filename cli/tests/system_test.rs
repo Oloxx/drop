@@ -334,7 +334,7 @@ async fn verify_download_enforces_minisign_and_sha256_invariants() {
     )
     .await
     .unwrap_err();
-    assert!(err.contains("Minisign NO VÁLIDA"), "unexpected: {err}");
+    assert!(err.contains("INVALID Minisign"), "unexpected: {err}");
 
     // 4. Sin firma: falla por defecto, pasa con --allow-unsigned
     assert!(
@@ -759,7 +759,7 @@ async fn verify_web_rejects_unmerged_pr_and_reports_behind_main() {
     .await
     .unwrap_err();
     assert!(
-        err.message.contains("no pertenece a la rama main"),
+        err.message.contains("does not belong to branch main"),
         "unexpected error: {err}"
     );
 

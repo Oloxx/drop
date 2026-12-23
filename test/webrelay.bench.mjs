@@ -88,8 +88,8 @@ function report(title, { handshake, seconds, bytes, sas }) {
 async function cliToChrome(srv, context, body, src) {
   const sender = runCli(['send', src, '--server', srv.http, '--relay', '--yes', '--no-qr']);
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
-    const [, senderSas] = await sender.waitFor(/Huella:\s+(\S+)/, 5_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, senderSas] = await sender.waitFor(/Fingerprint:\s+(\S+)/, 5_000);
 
     const page = await context.newPage();
     await page.addInitScript(() => { delete window.showDirectoryPicker; });
@@ -143,7 +143,7 @@ async function chromeToCli(srv, context, body, outDir) {
   const t0 = Date.now();
   const receiver = runCli(['recv', code, '--server', srv.http, '--relay', '-o', outDir]);
   try {
-    const [, receiverSas] = await receiver.waitFor(/Huella de la sesión:\s+(\S+)/, 30_000);
+    const [, receiverSas] = await receiver.waitFor(/Session fingerprint:\s+(\S+)/, 30_000);
     const handshake = (Date.now() - t0) / 1000;
     const t1 = Date.now();
     const exitCode = await receiver.exited;

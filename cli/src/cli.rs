@@ -1,4 +1,4 @@
-// Interfaz de linea de comandos y parseo de argumentos de drop.
+// Command-line interface and argument parsing for drop.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -9,9 +9,10 @@ use regex::Regex;
 
 use crate::completion::{SHELLS, completion_script};
 use crate::config::{
-    Config, effective_auto_update, effective_server, expand_tilde, load_active_config,
-    validate_server_url,
+    Config, effective_auto_update, effective_lang, effective_server, expand_tilde,
+    load_active_config, peek_active_config, validate_server_url,
 };
+use crate::i18n::{is_es, parse_lang, set_lang, t};
 use crate::pkgmgr::package_manager_of;
 use crate::select::parse_patterns;
 use crate::throttle::parse_rate;
@@ -59,8 +60,9 @@ pub fn is_installed(exec_path: &Path) -> bool {
 
 pub fn format_help() -> String {
     let default_srv = default_server();
-    format!(
-        r#"
+    if is_es() {
+        format!(
+            r#"
 {BOLD}drop{RESET} — transferencia P2P de archivos a máxima velocidad ({CYAN}v{VERSION}{RESET})
 
 {BOLD}USO:{RESET}
@@ -81,6 +83,7 @@ pub fn format_help() -> String {
   drop completion <shell>               Imprime el autocompletado (bash, zsh, fish, powershell)
 
 {BOLD}OPCIONES:{RESET}
+  --lang <en|es>         Idioma del CLI para esta ejecución (por defecto: en)
   -t, --time <segundos>  Duración de cada fase del test de velocidad (por defecto: 5s)
   -p, --port <puerto>    Puerto TCP local para escucha (por defecto: aleatorio; 3000 en 'serve')
   -H, --host <dir>       Dirección de escucha para 'drop serve' (por defecto: 0.0.0.0 y ::)
@@ -128,6 +131,7 @@ pub fn format_help() -> String {
 {BOLD}EJEMPLOS:{RESET}
   drop config
   drop config set out ~/Downloads
+  drop config set lang es
   drop send video.mp4
   drop send backup.tar --once --expire 10m
   drop send pelicula.mkv --limit 10M
@@ -147,25 +151,121 @@ pub fn format_help() -> String {
   drop verify-web https://drop.oloxx.dev
   eval "$(drop completion bash)"        # o zsh; fish y powershell en la ayuda del script
 "#
-    )
+        )
+    } else {
+        format!(
+            r#"
+{BOLD}drop{RESET} — full-speed P2P file transfers ({CYAN}v{VERSION}{RESET})
+
+{BOLD}USAGE:{RESET}
+  drop send <file1> [file2 ...]         Send one or more files
+  drop send <folder>                    Send an entire folder with its directory tree
+  drop send --text "..."                Send text without creating a file first
+  drop send --clipboard                 Send the current clipboard contents
+  ... | drop send -                     Send data read from standard input
+  drop recv <code-or-link>              Receive files
+  drop recv <code> --stdout             Write received data to standard output
+  drop speed [code-or-link]             Measure transfer speed between 2 CLI clients
+  drop serve [-p <port>] [-H <addr>]    Run the local web & signaling server
+  drop config [subcommand]              Interactive menu and default preferences manager
+  drop verify-web [url]                 Verify that a drop web instance matches the repository
+  drop update                           Check for and install the latest release
+  drop install                          Install drop on this system and add it to PATH
+  drop uninstall                        Uninstall drop from this system
+  drop completion <shell>               Print shell completions (bash, zsh, fish, powershell)
+
+{BOLD}OPTIONS:{RESET}
+  --lang <en|es>         CLI language for this run (default: en)
+  -t, --time <seconds>   Duration of each speed test phase (default: 5s)
+  -p, --port <port>      Local TCP listening port (default: random; 3000 for 'serve')
+  -H, --host <addr>      Listen address for 'drop serve' (default: 0.0.0.0 and ::)
+  -s, --server <url>     Signaling server URL (default: {default_srv})
+  -o, --out <directory>  Destination directory for downloads (default: current directory)
+  --stdout               Write received data to stdout instead of disk (also -o -);
+                         messages and progress go to stderr
+  --text <text>          Send the given text as message.txt
+  --clipboard            Send the clipboard contents as clipboard.txt
+  --name <name>          Filename used for stdin data
+                         (default: stdin). Only with "drop send -"
+  --relay / --no-relay   Force or disable transfer through the relay server
+  --direct-only          Force direct TCP without relay (speed test only;
+                         override with --no-direct-only)
+  --overwrite            Overwrite existing files at destination
+                         (default saves as "file (2).zip"; override with --no-overwrite)
+  --no-resume / --resume Disable or enable resuming a .part file from an interrupted download
+                         (default resumes when sender confirms prefix)
+  --only <patterns>      Receive only matching files, comma-separated:
+                         "*.jpg" (by name, any folder), "photos/*.jpg"
+                         or "photos/**" (by path). Case-insensitive
+  --limit <rate>         Bandwidth limit: 500K, 10M, 1.5G (bytes/s; 0 for unlimited).
+                         Applies to both send and recv
+  --no-qr / --qr         Hide or force displaying the link QR code
+  --once / --no-once     Close or keep the channel open after the first download
+  --expire <duration>    Automatically expire the channel after this time: 90s, 10m, 2h
+                         (a bare number means minutes; override with --no-expire)
+  --no-config            Ignore the saved configuration file (config.json)
+  --update               Check for and install the latest version
+  --force                Force reinstall in 'drop update'
+  -y, --yes / --no-yes   Skip or require confirmation before serving/receiving
+                         (auto-accepted when stdin is not interactive)
+  --allow-unsigned       Allow updating to an unsigned release (older than v0.5.2)
+  --skip-verify          Skip signature and hash verification in 'drop update' (not recommended)
+  -h, --help             Show this help message
+  -v, --version          Show version
+
+{BOLD}THE CODE:{RESET}
+  {CYAN}4271-lemon-radar-tiger-orbit{RESET}
+  {DIM}The number identifies the room and is the only part the server sees. The four
+  words are the secret used for encryption and never leave your machine.
+  Case, spaces instead of dashes, or just the first 4 letters of each word all
+  work the same: 4271-lemo-rada-tige-orbi is equivalent.{RESET}
+
+{BOLD}EXAMPLES:{RESET}
+  drop config
+  drop config set out ~/Downloads
+  drop config set lang es
+  drop send video.mp4
+  drop send backup.tar --once --expire 10m
+  drop send movie.mkv --limit 10M
+  drop send --text "wifi password is ..."
+  drop recv 4271-lemon-radar-tiger-orbit --stdout | pbcopy
+  tar czf - project/ | drop send - --name project.tgz
+  drop recv 4271-lemon-radar-tiger-orbit -o - | tar xzf -
+  drop recv 4271-lemon-radar-tiger-orbit
+  drop recv 4271-lemon-radar-tiger-orbit --only "*.jpg,*.png"
+  drop recv https://drop.oloxx.dev/#4271-lemon-radar-tiger-orbit
+  drop speed
+  drop speed 4271-lemon-radar-tiger-orbit
+  drop speed 4271-lemon-radar-tiger-orbit -t 10
+  drop serve
+  drop serve -p 8080 -H 127.0.0.1
+  drop update
+  drop verify-web https://drop.oloxx.dev
+  eval "$(drop completion bash)"        # or zsh; fish & powershell instructions in output
+"#
+        )
+    }
 }
 
-/// `--expire 10m` -> milisegundos. Acepta `s`, `m`, `h`, `min`, `seg`, `sec`;
-/// un numero suelto son minutos.
+/// `--expire 10m` -> milliseconds. Accepts `s`, `m`, `h`, `min`, `seg`, `sec`;
+/// a bare number means minutes.
 pub fn parse_duration(text: &str) -> Result<u64, String> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(r"(?i)^(\d+(?:\.\d+)?)\s*(s|m|h|min|seg|sec)?$").expect("regex duration")
     });
     let trimmed = text.trim();
-    let Some(caps) = re.captures(trimmed) else {
-        return Err(format!(
-            "Duración no válida: \"{text}\". Ejemplos: 90s, 10m, 2h."
-        ));
+    let invalid_msg = || {
+        if is_es() {
+            format!("Duración no válida: \"{text}\". Ejemplos: 90s, 10m, 2h.")
+        } else {
+            format!("Invalid duration: \"{text}\". Examples: 90s, 10m, 2h.")
+        }
     };
-    let n: f64 = caps[1]
-        .parse()
-        .map_err(|_| format!("Duración no válida: \"{text}\". Ejemplos: 90s, 10m, 2h."))?;
+    let Some(caps) = re.captures(trimmed) else {
+        return Err(invalid_msg());
+    };
+    let n: f64 = caps[1].parse().map_err(|_| invalid_msg())?;
     let unit = caps
         .get(2)
         .map(|m| m.as_str().to_ascii_lowercase())
@@ -177,9 +277,11 @@ pub fn parse_duration(text: &str) -> Result<u64, String> {
     };
     let ms = (n * factor).round();
     if !ms.is_finite() || ms <= 0.0 {
-        return Err(format!(
-            "La duración tiene que ser mayor que cero: \"{text}\"."
-        ));
+        return Err(if is_es() {
+            format!("La duración tiene que ser mayor que cero: \"{text}\".")
+        } else {
+            format!("Duration must be greater than zero: \"{text}\".")
+        });
     }
     Ok(ms as u64)
 }
@@ -236,8 +338,8 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Construye las opciones iniciales aplicando `config.json` y variables de entorno
-    /// (`DROP_SERVER` tiene precedencia sobre `config.server`).
+    /// Builds initial options applying `config.json` and environment variables
+    /// (`DROP_SERVER` takes precedence over `config.server`).
     pub fn from_config(cfg: &Config) -> Self {
         let mut opts = Self::default();
 
@@ -246,7 +348,11 @@ impl Options {
             match validate_server_url(&srv) {
                 Ok(clean) => opts.server = clean,
                 Err(err) => {
-                    eprintln!("  {YELLOW}Aviso en config.json (server): {err}{RESET}");
+                    if is_es() {
+                        eprintln!("  {YELLOW}Aviso en config.json (server): {err}{RESET}");
+                    } else {
+                        eprintln!("  {YELLOW}Warning in config.json (server): {err}{RESET}");
+                    }
                 }
             }
         } else {
@@ -292,7 +398,11 @@ impl Options {
             match parse_rate(raw_limit) {
                 Ok(rate) => opts.limit = rate,
                 Err(err) => {
-                    eprintln!("  {YELLOW}Aviso en config.json (limit): {err}{RESET}");
+                    if is_es() {
+                        eprintln!("  {YELLOW}Aviso en config.json (limit): {err}{RESET}");
+                    } else {
+                        eprintln!("  {YELLOW}Warning in config.json (limit): {err}{RESET}");
+                    }
                 }
             }
         }
@@ -300,7 +410,11 @@ impl Options {
             match parse_duration(raw_expire) {
                 Ok(ms) => opts.expire_ms = Some(ms),
                 Err(err) => {
-                    eprintln!("  {YELLOW}Aviso en config.json (expire): {err}{RESET}");
+                    if is_es() {
+                        eprintln!("  {YELLOW}Aviso en config.json (expire): {err}{RESET}");
+                    } else {
+                        eprintln!("  {YELLOW}Warning in config.json (expire): {err}{RESET}");
+                    }
                 }
             }
         }
@@ -326,18 +440,79 @@ fn die_msg(msg: &str) -> ! {
 }
 
 fn die_with_help(msg: &str) -> ! {
-    eprintln!("\n{RED}{msg}{RESET}\n  Usa {CYAN}drop --help{RESET} para ver las opciones disponibles.\n");
+    if is_es() {
+        eprintln!(
+            "\n{RED}{msg}{RESET}\n  Usa {CYAN}drop --help{RESET} para ver las opciones disponibles.\n"
+        );
+    } else {
+        eprintln!(
+            "\n{RED}{msg}{RESET}\n  Run {CYAN}drop --help{RESET} to see available options.\n"
+        );
+    }
     process::exit(1);
 }
 
 pub async fn run_cli(argv: Vec<String>) {
     let exec_path = env::current_exe().unwrap_or_else(|_| PathBuf::from("drop"));
 
-    // Limpiar binario anterior de una autoactualizacion en Windows (`.old`).
+    // Clean up previous binary left over from a Windows self-update (`.old`).
     let old_exe = PathBuf::from(format!("{}.old", exec_path.to_string_lossy()));
     if old_exe.exists() {
         let _ = std::fs::remove_file(&old_exe);
     }
+
+    // Initialize CLI language before printing help, errors, or subcommand output.
+    // Precedence: --lang <en|es> > DROP_LANG > config.json (unless --no-config) > en.
+    let no_cfg = has_no_config_flag(&argv);
+    let peek_cfg = peek_active_config(no_cfg);
+    let (base_lang, _) = effective_lang(&peek_cfg);
+    set_lang(base_lang);
+
+    let mut filtered_argv = Vec::with_capacity(argv.len());
+    let mut cli_lang_raw: Option<String> = None;
+    {
+        let mut idx = 0;
+        let mut after_sep = false;
+        while idx < argv.len() {
+            let arg = argv[idx].as_str();
+            if after_sep {
+                filtered_argv.push(argv[idx].clone());
+                idx += 1;
+                continue;
+            }
+            if arg == "--" {
+                after_sep = true;
+                filtered_argv.push(argv[idx].clone());
+                idx += 1;
+                continue;
+            }
+            if arg == "--lang" {
+                if idx + 1 >= argv.len() {
+                    die_msg(t("--lang requires a value.", "--lang necesita un valor."));
+                }
+                cli_lang_raw = Some(argv[idx + 1].clone());
+                idx += 2;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--lang=") {
+                if val.is_empty() {
+                    die_msg(t("--lang requires a value.", "--lang necesita un valor."));
+                }
+                cli_lang_raw = Some(val.to_string());
+                idx += 1;
+                continue;
+            }
+            filtered_argv.push(argv[idx].clone());
+            idx += 1;
+        }
+    }
+    if let Some(raw_lang) = cli_lang_raw {
+        match parse_lang(&raw_lang) {
+            Ok(l) => set_lang(l),
+            Err(err) => die_msg(&err),
+        }
+    }
+    let argv = filtered_argv;
 
     if argv.iter().any(|a| a == "-v" || a == "--version") {
         println!("drop v{VERSION}");
@@ -350,13 +525,25 @@ pub async fn run_cli(argv: Vec<String>) {
     }
 
     let manager = package_manager_of(&exec_path);
-    let managed = |what: &str, cmd: &str, mgr_name: &str| {
-        println!("\n  {YELLOW}Este drop lo instaló {mgr_name}:{RESET} para {what}, usa {CYAN}{cmd}{RESET}\n");
+    let managed = |what_en: &str, what_es: &str, cmd: &str, mgr_name: &str| {
+        if is_es() {
+            println!(
+                "\n  {YELLOW}Este drop lo instaló {mgr_name}:{RESET} para {what_es}, usa {CYAN}{cmd}{RESET}\n"
+            );
+        } else {
+            println!(
+                "\n  {YELLOW}This drop was installed via {mgr_name}:{RESET} to {what_en}, run {CYAN}{cmd}{RESET}\n"
+            );
+        }
     };
 
     if argv.first().map(String::as_str) == Some("install") {
         if let Some(mgr) = manager {
-            println!("\n  {GREEN}✔ Ya está instalado con {}. {RESET}\n", mgr.name);
+            if is_es() {
+                println!("\n  {GREEN}✔ Ya está instalado con {}. {RESET}\n", mgr.name);
+            } else {
+                println!("\n  {GREEN}✔ Already installed via {}. {RESET}\n", mgr.name);
+            }
             return;
         }
         let code = crate::commands::install::run_install(false);
@@ -368,7 +555,7 @@ pub async fn run_cli(argv: Vec<String>) {
 
     if argv.first().map(String::as_str) == Some("uninstall") {
         if let Some(mgr) = manager {
-            managed("desinstalarlo", mgr.uninstall, mgr.name);
+            managed("uninstall it", "desinstalarlo", mgr.uninstall, mgr.name);
             return;
         }
         let code = crate::commands::uninstall::run_uninstall();
@@ -386,7 +573,17 @@ pub async fn run_cli(argv: Vec<String>) {
                 return;
             }
             Err(err) => {
-                eprintln!("\n{RED}{err}{RESET}\n  Uso: drop completion <{}>\n", SHELLS.join("|"));
+                if is_es() {
+                    eprintln!(
+                        "\n{RED}{err}{RESET}\n  Uso: drop completion <{}>\n",
+                        SHELLS.join("|")
+                    );
+                } else {
+                    eprintln!(
+                        "\n{RED}{err}{RESET}\n  Usage: drop completion <{}>\n",
+                        SHELLS.join("|")
+                    );
+                }
                 process::exit(1);
             }
         }
@@ -407,7 +604,11 @@ pub async fn run_cli(argv: Vec<String>) {
             if arg == "--no-config" {
                 no_config = true;
             } else if arg.starts_with('-') {
-                die_with_help(&format!("Opción desconocida: {arg}"));
+                die_with_help(&if is_es() {
+                    format!("Opción desconocida: {arg}")
+                } else {
+                    format!("Unknown option: {arg}")
+                });
             } else if raw_url.is_none() {
                 raw_url = Some(arg.clone());
             }
@@ -425,11 +626,15 @@ pub async fn run_cli(argv: Vec<String>) {
         const UPDATE_FLAGS: &[&str] = &["--update", "--force", "--skip-verify", "--allow-unsigned"];
         for arg in &argv {
             if arg.starts_with('-') && !UPDATE_FLAGS.contains(&arg.as_str()) {
-                die_with_help(&format!("Opción desconocida para update: {arg}"));
+                die_with_help(&if is_es() {
+                    format!("Opción desconocida para update: {arg}")
+                } else {
+                    format!("Unknown option for update: {arg}")
+                });
             }
         }
         if let Some(mgr) = manager {
-            managed("actualizarlo", mgr.upgrade, mgr.name);
+            managed("update it", "actualizarlo", mgr.upgrade, mgr.name);
             return;
         }
         let mut uopts = crate::commands::update::UpdateOptions::default();
@@ -439,8 +644,16 @@ pub async fn run_cli(argv: Vec<String>) {
                 "--force" => uopts.force = true,
                 "--allow-unsigned" => uopts.allow_unsigned = true,
                 "--skip-verify" => uopts.skip_verify = true,
-                other if other.starts_with('-') => die_with_help(&format!("Opción desconocida: {other}")),
-                other => die_with_help(&format!("Argumento inesperado en update: {other}")),
+                other if other.starts_with('-') => die_with_help(&if is_es() {
+                    format!("Opción desconocida: {other}")
+                } else {
+                    format!("Unknown option: {other}")
+                }),
+                other => die_with_help(&if is_es() {
+                    format!("Argumento inesperado en update: {other}")
+                } else {
+                    format!("Unexpected argument for update: {other}")
+                }),
             }
         }
         let code = crate::commands::update::run_update(
@@ -492,7 +705,11 @@ pub async fn run_cli(argv: Vec<String>) {
 
     let require_val = |idx: usize, flag: &str| -> String {
         if idx >= argv.len() {
-            die_msg(&format!("{flag} necesita un valor."));
+            die_msg(&if is_es() {
+                format!("{flag} necesita un valor.")
+            } else {
+                format!("{flag} requires a value.")
+            });
         }
         argv[idx].clone()
     };
@@ -529,22 +746,26 @@ pub async fn run_cli(argv: Vec<String>) {
         } else if arg == "--name" {
             let val = require_val(i + 1, arg);
             if val.is_empty() {
-                die_msg("--name necesita el nombre del archivo.");
+                die_msg(t(
+                    "--name requires a filename.",
+                    "--name necesita el nombre del archivo.",
+                ));
             }
             options.name = Some(val);
             i += 2;
         } else if arg == "-p" || arg == "--port" {
             let raw = require_val(i + 1, arg);
+            let bad_port_msg = || {
+                if is_es() {
+                    format!("Puerto no válido: \"{raw}\". Debe ser un entero entre 0 y 65535.")
+                } else {
+                    format!("Invalid port: \"{raw}\". Must be an integer between 0 and 65535.")
+                }
+            };
             let port: u16 = if raw.bytes().all(|b| b.is_ascii_digit()) {
-                raw.parse().unwrap_or_else(|_| {
-                    die_msg(&format!(
-                        "Puerto no válido: \"{raw}\". Debe ser un entero entre 0 y 65535."
-                    ))
-                })
+                raw.parse().unwrap_or_else(|_| die_msg(&bad_port_msg()))
             } else {
-                die_msg(&format!(
-                    "Puerto no válido: \"{raw}\". Debe ser un entero entre 0 y 65535."
-                ));
+                die_msg(&bad_port_msg())
             };
             options.port = port;
             options.port_explicit = true;
@@ -552,7 +773,10 @@ pub async fn run_cli(argv: Vec<String>) {
         } else if arg == "-H" || arg == "--host" {
             let val = require_val(i + 1, arg);
             if val.is_empty() {
-                die_msg("--host necesita una dirección IP.");
+                die_msg(t(
+                    "--host requires an IP address.",
+                    "--host necesita una dirección IP.",
+                ));
             }
             options.host = Some(val);
             i += 2;
@@ -564,9 +788,15 @@ pub async fn run_cli(argv: Vec<String>) {
                 0
             };
             if secs == 0 {
-                die_msg(&format!(
-                    "Duración no válida para -t/--time: \"{raw}\". Debe ser un entero positivo en segundos."
-                ));
+                die_msg(&if is_es() {
+                    format!(
+                        "Duración no válida para -t/--time: \"{raw}\". Debe ser un entero positivo en segundos."
+                    )
+                } else {
+                    format!(
+                        "Invalid duration for -t/--time: \"{raw}\". Must be a positive integer in seconds."
+                    )
+                });
             }
             options.time = secs;
             i += 2;
@@ -598,7 +828,10 @@ pub async fn run_cli(argv: Vec<String>) {
             let raw = require_val(i + 1, arg);
             let patterns = parse_patterns(&raw);
             if patterns.is_empty() {
-                die_msg("--only necesita al menos un patrón, como \"*.jpg\" o \"fotos/**\".");
+                die_msg(t(
+                    "--only requires at least one pattern, such as \"*.jpg\" or \"photos/**\".",
+                    "--only necesita al menos un patrón, como \"*.jpg\" o \"fotos/**\".",
+                ));
             }
             options.only.extend(patterns);
             i += 2;
@@ -642,7 +875,11 @@ pub async fn run_cli(argv: Vec<String>) {
             options.yes = false;
             i += 1;
         } else if arg.starts_with('-') && arg != "-" {
-            die_with_help(&format!("Opción desconocida: {arg}"));
+            die_with_help(&if is_es() {
+                format!("Opción desconocida: {arg}")
+            } else {
+                format!("Unknown option: {arg}")
+            });
         } else {
             clean_args.push(argv[i].clone());
             i += 1;
@@ -650,10 +887,13 @@ pub async fn run_cli(argv: Vec<String>) {
     }
 
     if clean_args.is_empty() && options.text.is_none() && !options.clipboard {
-        die_with_help("Falta la orden, archivo o código.");
+        die_with_help(t(
+            "Missing command, file, or code.",
+            "Falta la orden, archivo o código.",
+        ));
     }
 
-    // Auto-actualizacion silenciosa en segundo plano (max. cada 24h, sin bloquear ni ensuciar stdout).
+    // Silent background auto-update (at most once every 24h, never blocks or writes to stdout).
     let auto_update = if effective_auto_update(&cfg).0 {
         crate::commands::update::spawn_auto_update(
             &exec_path,
@@ -674,13 +914,16 @@ pub async fn run_cli(argv: Vec<String>) {
         match command.as_str() {
             "send" => {
                 if rest.is_empty() && options.text.is_none() && !options.clipboard {
-                    die_with_help("Falta el archivo o carpeta a enviar (o usa --text / --clipboard).");
+                    die_with_help(t(
+                        "Missing file or folder to send (or use --text / --clipboard).",
+                        "Falta el archivo o carpeta a enviar (o usa --text / --clipboard).",
+                    ));
                 }
                 crate::commands::send::run_send(rest, options).await
             }
             "recv" | "get" => {
                 if rest.is_empty() {
-                    die_with_help("Falta el código para recibir.");
+                    die_with_help(t("Missing code to receive.", "Falta el código para recibir."));
                 }
                 crate::commands::recv::run_recv(&rest.join(" "), options).await
             }
@@ -693,7 +936,11 @@ pub async fn run_cli(argv: Vec<String>) {
             }
             "serve" => {
                 if !rest.is_empty() {
-                    die_with_help(&format!("Argumento inesperado en serve: {}", rest.join(" ")));
+                    die_with_help(&if is_es() {
+                        format!("Argumento inesperado en serve: {}", rest.join(" "))
+                    } else {
+                        format!("Unexpected argument for serve: {}", rest.join(" "))
+                    });
                 }
                 let port = if options.port_explicit {
                     options.port

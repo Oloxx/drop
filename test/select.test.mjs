@@ -84,7 +84,7 @@ test('drop recv --only por relay: de una carpeta llega solo lo que casa', { time
 
   const sender = runCli(['send', src, '--server', server.http, '--relay']);
   t.after(() => sender.kill('SIGKILL'));
-  const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+  const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
   const receiver = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir, '--only', 'fotos/*.jpg']);
   t.after(() => receiver.kill('SIGKILL'));
 
@@ -93,6 +93,6 @@ test('drop recv --only por relay: de una carpeta llega solo lo que casa', { time
   for (const rel of ['fotos/playa.jpg', 'fotos/cena.jpg']) {
     assert.equal(sha256(fs.readFileSync(path.join(outDir, 'viaje', rel))), sha256(bodies[rel]));
   }
-  await sender.waitFor(/Ha pedido 2 de 4 archivos/, 10_000);
-  await sender.waitFor(/Transferencia completada con éxito/, 15_000);
+  await sender.waitFor(/Requested 2 of 4 files/, 10_000);
+  await sender.waitFor(/Transfer completed successfully/, 15_000);
 });

@@ -60,8 +60,8 @@ Benchmarks require a running server (`npm run dev`), and browser benchmarks requ
 **Languages.** Code comments, commits, issues, and PRs may be written in **Spanish** or **English** (documentation is primarily English). Each user-facing surface keeps one consistent language:
 
 - **Web UI (`public/`):** **English**, lowercase and terse (`open channel`, `transmitting…`, `delivered`).
-- **CLI (`cli/`):** **Spanish**, including errors and `--help` output.
-- **Shared formatting/parsing (`public/shared/codes.js`):** takes `lang` explicitly (`parseCode(input, { lang })`) instead of hardcoding one (`'en'` on the web, `'es'` default in the CLI).
+- **CLI (`cli/`):** **English by default** (bilingual EN/ES via `lang` in `config.json`, `DROP_LANG`, or `--lang`), including errors, `--help`, and completions.
+- **Shared formatting/parsing (`public/shared/codes.js`):** takes `lang` explicitly (`parseCode(input, { lang })`) instead of hardcoding one (`'en'` on the web, active CLI language in Rust).
 
 **Comments.** Explain *why*, not *what*. A comment that explains why two frames must share or avoid a channel, or why an invariant exists, prevents regressions months later.
 

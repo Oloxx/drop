@@ -31,6 +31,7 @@ use url::Url;
 
 use crate::cli::VERSION;
 use crate::discovery::{get_local_ips, get_local_ipv6s, plain_address};
+use crate::i18n::{is_es, t};
 use crate::listen::{ListenError, listen_on_addr};
 use crate::shared::codes::ROOM_ID_DIGITS;
 use crate::throttle::parse_rate;
@@ -1858,33 +1859,63 @@ fn print_banner(host: Option<&str>, addr: SocketAddr) {
 
     println!();
     if any_iface {
-        println!(
-            "  {GREEN}Drop escuchando en http://localhost:{port}{RESET}  {DIM}(v{VERSION}){RESET}"
-        );
+        if is_es() {
+            println!(
+                "  {GREEN}Drop escuchando en http://localhost:{port}{RESET}  {DIM}(v{VERSION}){RESET}"
+            );
+        } else {
+            println!(
+                "  {GREEN}Drop listening on http://localhost:{port}{RESET}  {DIM}(v{VERSION}){RESET}"
+            );
+        }
         for ip in get_local_ips() {
             println!("  {CYAN}LAN:{RESET} http://{ip}:{port}");
         }
         for ip in get_local_ipv6s() {
             println!("  {CYAN}LAN:{RESET} http://[{ip}]:{port}");
         }
-    } else {
+    } else if is_es() {
         println!(
             "  {GREEN}Drop escuchando en {}{RESET}  {DIM}(v{VERSION}){RESET}",
+            format_host_url(addr.ip(), port)
+        );
+    } else {
+        println!(
+            "  {GREEN}Drop listening on {}{RESET}  {DIM}(v{VERSION}){RESET}",
             format_host_url(addr.ip(), port)
         );
     }
 
     let cfg = ServerConfig::from_env(port);
     if cfg.relay_limit > 0 || cfg.relay_limit_total > 0 {
-        println!(
-            "  {DIM}Relay: {} B/s por sala | {} B/s en total{RESET}",
-            cfg.relay_limit, cfg.relay_limit_total
-        );
+        if is_es() {
+            println!(
+                "  {DIM}Relay: {} B/s por sala | {} B/s en total{RESET}",
+                cfg.relay_limit, cfg.relay_limit_total
+            );
+        } else {
+            println!(
+                "  {DIM}Relay: {} B/s per room | {} B/s total{RESET}",
+                cfg.relay_limit, cfg.relay_limit_total
+            );
+        }
     }
     if cfg.turn_url.is_some() && cfg.turn_secret.is_none() {
-        println!("  {YELLOW}Aviso: hay TURN_URL pero falta TURN_SECRET; no se anuncia TURN.{RESET}");
+        println!(
+            "  {YELLOW}{}{RESET}",
+            t(
+                "Warning: TURN_URL is set but TURN_SECRET is missing; TURN will not be advertised.",
+                "Aviso: hay TURN_URL pero falta TURN_SECRET; no se anuncia TURN.",
+            )
+        );
     }
-    println!("  {DIM}Pulsa Ctrl+C para detener el servidor.{RESET}\n");
+    println!(
+        "  {DIM}{}{RESET}\n",
+        t(
+            "Press Ctrl+C to stop the server.",
+            "Pulsa Ctrl+C para detener el servidor.",
+        )
+    );
     let _ = io::stdout().flush();
 }
 
@@ -1921,7 +1952,10 @@ pub async fn run_serve(host: Option<&str>, port: u16) -> i32 {
     };
     print_banner(host, server.addr);
     wait_shutdown_signal().await;
-    println!("\n  {DIM}Cerrando servidor...{RESET}");
+    println!(
+        "\n  {DIM}{}{RESET}",
+        t("Shutting down server...", "Cerrando servidor...")
+    );
     server.shutdown().await;
     0
 }

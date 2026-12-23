@@ -1,6 +1,6 @@
 #!/bin/sh
-# Instalador de drop CLI para macOS y Linux
-# Uso: curl -fsSL https://drop.oloxx.dev/install.sh | sh
+# drop CLI installer for macOS and Linux
+# Usage: curl -fsSL https://drop.oloxx.dev/install.sh | sh
 set -eu
 
 REPO="Oloxx/drop"
@@ -8,7 +8,7 @@ PUBLIC_KEY="RWQqNnfqvCrj+eavJ9njz2vCoHaC8YnLqjsvNBMndz3hBroQLpou7+Kp"
 
 need_cmd() {
     command -v "$1" >/dev/null 2>&1 || {
-        echo "Error: se requiere '$1' para instalar drop." >&2
+        echo "Error: '$1' is required to install drop." >&2
         exit 1
     }
 }
@@ -23,7 +23,7 @@ case "$OS_RAW" in
     Darwin) OS="macos" ;;
     Linux)  OS="linux" ;;
     *)
-        echo "Error: sistema operativo no soportado ($OS_RAW)." >&2
+        echo "Error: unsupported operating system ($OS_RAW)." >&2
         exit 1
         ;;
 esac
@@ -32,19 +32,19 @@ case "$ARCH_RAW" in
     arm64|aarch64) ARCH="arm64" ;;
     x86_64|amd64)  ARCH="x64" ;;
     *)
-        echo "Error: arquitectura no soportada ($ARCH_RAW)." >&2
+        echo "Error: unsupported architecture ($ARCH_RAW)." >&2
         exit 1
         ;;
 esac
 
 if [ "$OS" = "macos" ] && [ "$ARCH" != "arm64" ]; then
-    echo "Error: los binarios precompilados de macOS son para Apple Silicon (arm64)." >&2
-    echo "Puedes compilar desde el código fuente con: cargo build --release --manifest-path cli/Cargo.toml" >&2
+    echo "Error: prebuilt macOS binaries are for Apple Silicon (arm64) only." >&2
+    echo "You can build from source with: cargo build --release --manifest-path cli/Cargo.toml" >&2
     exit 1
 fi
 
 echo ""
-echo "  Buscando última versión de drop..."
+echo "  Checking for the latest drop release..."
 
 TAG=""
 if [ -n "${DROP_VERSION:-}" ]; then
@@ -60,18 +60,18 @@ else
 fi
 
 if [ -z "$TAG" ]; then
-    echo "Error: no se pudo determinar la última versión de drop." >&2
+    echo "Error: could not determine the latest drop release." >&2
     exit 1
 fi
 
 case "$TAG" in
     *..*|*/*|*\\*)
-        echo "Error: versión de release inválida." >&2
+        echo "Error: invalid release version." >&2
         exit 1
         ;;
 esac
 if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-    echo "Error: versión de release inválida." >&2
+    echo "Error: invalid release version." >&2
     exit 1
 fi
 
@@ -82,22 +82,22 @@ BASE_URL="https://github.com/$REPO/releases/download/$TAG"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
-echo "  Descargando ${ASSET}..."
+echo "  Downloading ${ASSET}..."
 curl -fsSL "$BASE_URL/$ASSET" -o "$TMP_DIR/$ASSET"
 curl -fsSL "$BASE_URL/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS"
 
 if command -v minisign >/dev/null 2>&1; then
     curl -fsSL "$BASE_URL/SHA256SUMS.minisig" -o "$TMP_DIR/SHA256SUMS.minisig"
     if ! minisign -V -m "$TMP_DIR/SHA256SUMS" -x "$TMP_DIR/SHA256SUMS.minisig" -P "$PUBLIC_KEY" >/dev/null 2>&1; then
-        echo "Error: la firma Minisign de SHA256SUMS NO es válida." >&2
+        echo "Error: Minisign signature of SHA256SUMS is INVALID." >&2
         exit 1
     fi
-    echo "  ✔ Firma verificada (Minisign)."
+    echo "  ✔ Signature verified (Minisign)."
 elif [ "${DROP_REQUIRE_SIG:-0}" = "1" ]; then
-    echo "Error: DROP_REQUIRE_SIG=1 exige 'minisign' instalado para verificar la firma Ed25519." >&2
+    echo "Error: DROP_REQUIRE_SIG=1 requires 'minisign' to verify the Ed25519 signature." >&2
     exit 1
 else
-    echo "  Aviso: 'minisign' no está instalado; comprobando solo SHA-256 (instala minisign o usa DROP_REQUIRE_SIG=1 para verificar firma Ed25519)."
+    echo "  Warning: 'minisign' is not installed; verifying SHA-256 only (install minisign or set DROP_REQUIRE_SIG=1 to enforce Ed25519 signature verification)."
 fi
 
 EXPECTED="$(awk -v target="$ASSET" '
@@ -110,7 +110,7 @@ EXPECTED="$(awk -v target="$ASSET" '
 ' "$TMP_DIR/SHA256SUMS")"
 
 if [ -z "$EXPECTED" ]; then
-    echo "Error: no se encontró un hash SHA-256 válido para $ASSET en SHA256SUMS." >&2
+    echo "Error: no valid SHA-256 hash found for $ASSET in SHA256SUMS." >&2
     exit 1
 fi
 
@@ -119,23 +119,23 @@ if command -v sha256sum >/dev/null 2>&1; then
 elif command -v shasum >/dev/null 2>&1; then
     ACTUAL="$(shasum -a 256 "$TMP_DIR/$ASSET" | awk '{print tolower($1)}')"
 else
-    echo "Error: no se encontró sha256sum ni shasum para verificar la descarga." >&2
+    echo "Error: neither sha256sum nor shasum was found to verify the download." >&2
     exit 1
 fi
 
 if [ "$ACTUAL" != "$EXPECTED" ]; then
-    echo "Error: SHA-256 no coincide para $ASSET." >&2
-    echo "  Esperado: $EXPECTED" >&2
-    echo "  Recibido: $ACTUAL" >&2
+    echo "Error: SHA-256 mismatch for $ASSET." >&2
+    echo "  Expected: $EXPECTED" >&2
+    echo "  Got:      $ACTUAL" >&2
     exit 1
 fi
 
-echo "  ✔ SHA-256 verificado ($(printf '%.12s' "$ACTUAL"))."
+echo "  ✔ SHA-256 verified ($(printf '%.12s' "$ACTUAL"))."
 
-# Comprobar las entradas del archivo antes de extraer (evita tar-slip / rutas absolutas)
+# Check archive entries before extracting (prevents tar-slip / absolute paths)
 ENTRIES="$(tar -tzf "$TMP_DIR/$ASSET")"
 if printf '%s\n' "$ENTRIES" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-    echo "Error: el archivo $ASSET contiene rutas inseguras." >&2
+    echo "Error: archive $ASSET contains unsafe paths." >&2
     exit 1
 fi
 MEMBER="$(printf '%s\n' "$ENTRIES" | awk -v b="$BIN_NAME" '
@@ -146,14 +146,14 @@ MEMBER="$(printf '%s\n' "$ENTRIES" | awk -v b="$BIN_NAME" '
     }
 ')"
 if [ -z "$MEMBER" ]; then
-    echo "Error: no se encontró el binario esperado ($BIN_NAME) dentro de $ASSET." >&2
+    echo "Error: expected binary ($BIN_NAME) not found inside $ASSET." >&2
     exit 1
 fi
 
 tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR" -- "$MEMBER"
 BIN="$TMP_DIR/${MEMBER#./}"
 if [ -L "$BIN" ] || [ ! -f "$BIN" ]; then
-    echo "Error: el binario extraído de $ASSET no es un archivo regular seguro." >&2
+    echo "Error: extracted binary from $ASSET is not a safe regular file." >&2
     exit 1
 fi
 

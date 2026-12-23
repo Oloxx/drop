@@ -62,10 +62,10 @@ async fn test_listen_on_addr_validates_host_and_port_in_use() {
     assert_ne!(port, 0);
 
     let conflict = listen_on_addr(Some("127.0.0.1"), port).expect_err("port busy");
-    assert!(conflict.message.contains("ya está en uso"));
+    assert!(conflict.message.contains("already in use"));
 
     let bad_host = listen_on_addr(Some("no-es-una-ip"), 0).expect_err("invalid host");
-    assert!(bad_host.message.contains("no válida"));
+    assert!(bad_host.message.contains("Invalid listen address"));
 }
 
 #[test]

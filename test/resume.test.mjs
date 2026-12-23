@@ -62,7 +62,7 @@ test('relay CLI -> CLI: matar al receptor a mitad y volver a lanzarlo reanuda', 
   let second = null;
 
   try {
-    const [, code] = await sender.waitFor(/Código:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
+    const [, code] = await sender.waitFor(/Code:\s+(\d{4}(?:-[a-z]+){4})/, 20_000);
 
     // 1. Un receptor lento (--limit) al que se mata con parte del archivo en disco.
     first = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir, '--limit', '1M']);
@@ -82,8 +82,8 @@ test('relay CLI -> CLI: matar al receptor a mitad y volver a lanzarlo reanuda', 
     second = runCli(['recv', code, '--server', server.http, '--relay', '-o', outDir]);
     const exitCode = await second.exited;
     assert.equal(exitCode, 0, `el segundo receptor falló:\n${second.output}\n--- emisor ---\n${sender.output}`);
-    assert.match(second.output, /Reanudando grande\.bin desde/);
-    assert.match(sender.output, /ya tiene .* de grande\.bin: se reanuda/);
+    assert.match(second.output, /Resuming grande\.bin from/);
+    assert.match(sender.output, /already has .* of grande\.bin: resuming/);
 
     const got = fs.readFileSync(path.join(outDir, 'grande.bin'));
     assert.equal(got.length, body.length);
